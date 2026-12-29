@@ -43,9 +43,15 @@ ConvertTo-Json -Compress -Depth 4 @{ processor = 23; speed = 3500; cores = 8; th
     history = @(0..60 | ForEach-Object { , @((8 + 15 * [Math]::Exp(-[Math]::Pow(($_ - 40) / 9, 2))), 62) }); disks = $drives
     processes = @(, @('browser', 14, 12.4, 3GB)) + @(, @('editor', 1, 6.1, 1GB)); name = 'EXAMPLE-PC'; system = 'Windows 11 Pro'; uptime = 273600 } | Set-Content "$temp\system.json"
 ConvertTo-Json -Compress -Depth 4 @{ adapters = @(@{ name = 'Ethernet'; kind = 'wired'; main = $true; ipv4 = @('192.0.2.10'); gateway = @('192.0.2.1'); dns = @('192.0.2.53') }); history = @(, @(2e6, 1e5)) } | Set-Content "$temp\network.json"
+# Made-up events, so the calendar has its dots. Days are counted from 1970; `repeat` and `color` as in `home/own.rs`.
+$day = ([datetime]'2026-12-31' - [datetime]'1970-01-01').Days
+$events = @(@(-30, $null, 'monthly', 2, 'Rent'), @(-27, 1080, 'weekly', 4, 'Volleyball'), @(-24, 570, 'weekly', 5, 'Stand-up'), @(-13, $null, 'yearly', 7, "Sam's birthday"),
+    @(-3, 840, 'never', 3, 'Dentist'), @(0, 660, 'never', 0, 'Call with Alex'), @(0, 1200, 'yearly', 1, "New Year's Eve dinner"))
+$id = 0
+ConvertTo-Json -Compress -Depth 4 @{ events = @($events | ForEach-Object { $id++; $one = @{ id = $id; day = $day + $_[0]; repeat = $_[2]; color = $_[3]; title = $_[4] }; if ($null -ne $_[1]) { $one.at = $_[1] }; $one }) } | Set-Content "$temp\home.json"
 # For each of them, so that nothing real shows whichever opens.
 $standins = @{ Playing = $playing; Devices = $devices; Network = "$temp\network.json"; System = "$temp\system.json"; Around = 24; Exe = $Exe }
-$look = 'bar.direction=bottom', 'skin=glass', 'glass.tint=0.35', 'media.joinClock=true', 'arrangement={"left":null,"middle":[["clock","media"],["volume","network"],["cpu","memory","disk","power"]],"right":null}'
+$look = 'bar.direction=bottom', 'skin=glass', 'glass.tint=0.55', 'media.joinClock=true', 'arrangement={"left":null,"middle":[["clock","media"],["volume","network"],["cpu","memory","disk","power"]],"right":null}'
 
 & "$PSScriptRoot\alone.ps1" {
     $back = Start-Process pwsh "-NoProfile -File `"$temp\back.ps1`"" -WindowStyle Hidden -PassThru
@@ -64,7 +70,7 @@ $look = 'bar.direction=bottom', 'skin=glass', 'glass.tint=0.35', 'media.joinCloc
             }
         }
         $all = $look + 'theme.preset=catppuccin-mocha'
-        & "$PSScriptRoot\flyout.ps1" "$Out\home.png" -Section clock -Today 2026-12-31 -Set $all @standins
+        & "$PSScriptRoot\flyout.ps1" "$Out\home.png" -Section clock -Today 2026-12-31 -Kept "$temp\home.json" -Set $all @standins
         & "$PSScriptRoot\flyout.ps1" "$Out\volume.png" -Section volume -Set $all @standins
         & "$PSScriptRoot\flyout.ps1" "$Out\system.png" -Section cpu -Set $all @standins
     } finally { Stop-Process -Id $back.Id; [void]$back.WaitForExit(5000) }

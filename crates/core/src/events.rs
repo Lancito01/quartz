@@ -129,6 +129,10 @@ pub struct Entry {
     pub end: i64,
     pub whole_day: bool,
     pub title: String,
+    /// The accent, or one of the colours of one's own events.
+    pub color: u8,
+    /// The id of one of one's own, 0 for one of a calendar that's only read.
+    pub own: u64,
 }
 
 impl Entry {
@@ -787,6 +791,8 @@ impl Feed {
                     end: start + event.length,
                     whole_day,
                     title: event.title.clone(),
+                    color: 0,
+                    own: 0,
                 };
                 let there = entry.start < end && (entry.end > begin || entry.start >= begin);
                 if there && !gone.iter().any(is_gone) && !all.contains(&entry) {
@@ -1178,6 +1184,8 @@ mod tests {
             end: (start + length) * 60,
             whole_day,
             title: title.into(),
+            color: 0,
+            own: 0,
         };
         let all = [
             entry(0, 1440, true, "Holiday"),

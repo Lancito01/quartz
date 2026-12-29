@@ -5,14 +5,6 @@ use crate::{
     settings::Keys,
 };
 
-/// Said once clicks go through, as the bar can't be clicked to turn that off again.
-pub fn way_out(keys: &Keys, write: impl Fn(Combo) -> String) -> String {
-    match keys.of(Shortcut::ClickThrough) {
-        Some(combo) => format!("Clicks go through now. {} turns it off", write(combo)),
-        None => "Clicks go through now. To turn it off, start Quartz again".into(),
-    }
-}
-
 /// What goes with the workspaces when they're hidden, said before they are.
 pub fn without_workspaces(keys: &Keys, write: impl Fn(Combo) -> String) -> String {
     let how = match keys.of(Shortcut::ClickThrough) {
@@ -34,6 +26,10 @@ pub fn without_workspaces(keys: &Keys, write: impl Fn(Combo) -> String) -> Strin
 pub const WITH_TRAY: &str = "This takes over a part of Windows: Quartz stands in for its tray and passes everything on, so the \
      tray on the taskbar goes on as it was. Every program is asked once to say again which icons it has. Turning this off, or \
      quitting Quartz, ends it.";
+
+/// What's said before the settings button is hidden.
+pub const WITHOUT_GEAR: &str = "You can always open these settings by right-clicking anywhere on the bar. While clicks go \
+     through the bar, start Quartz again instead.";
 
 /// Whether what's in front should lose the focus while the pointer is on the bar. A game that has it reads the mouse itself,
 /// and sees clicks that were for the bar. Only a borderless one can lose it without going away.
@@ -60,12 +56,10 @@ mod tests {
     use crate::settings::Settings;
 
     #[test]
-    fn the_way_out_names_the_key_if_there_is_one() {
+    fn what_goes_with_the_workspaces_names_the_key_if_there_is_one() {
         let none = Settings::default().keys;
         let set = Settings::read(r#"{"keys":{"clickThrough":"F9"}}"#).0.keys;
         let write = |combo: Combo| combo.to_string();
-        assert!(way_out(&none, write).contains("start Quartz again"));
-        assert!(way_out(&set, write).contains("F9 turns it off"));
         assert!(without_workspaces(&none, write).contains("off, use the switch on the Layout"));
         assert!(without_workspaces(&set, write).contains("F9, or use the switch"));
     }

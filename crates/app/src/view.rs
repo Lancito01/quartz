@@ -31,13 +31,16 @@ pub struct Kit {
     pub ambient: bool,
     /// The tint of the glass, if it's that. Anything can be behind the bar's own text then.
     pub glass: Option<f32>,
+    /// Whether that shows the windows behind, and not only the wallpaper.
+    pub live: bool,
 }
 
 impl Kit {
     /// A brush that shows `shape` in whichever of a dark and a light colour reads over what's behind it. The compositor looks
-    /// at that itself, so it's right at every moment, over a turning cover or a window that moves behind the glass. That
-    /// costs it a copy and a blur for each shape at every frame, so it's only for what's `covered`, and for glass so clear
-    /// that it matters. On solid islands it's `shape` itself.
+    /// at that itself, so it's right at every moment, over a turning cover or a window that moves behind the glass. For
+    /// what's `covered` that takes a copy of the screen and a blur for each shape at every frame. Over live glass it's
+    /// worked out from what the glass itself is made of, which costs next to nothing. Enough of a tint needs neither, and
+    /// on solid islands it's `shape` itself.
     pub fn readable(&self, shape: &CompositionBrush, covered: bool) -> Result<CompositionBrush> {
         if !covered && self.glass.is_none() {
             return Ok(shape.clone());
@@ -57,22 +60,25 @@ impl Kit {
             brush.SetMask(shape)?;
             return brush.cast();
         }
-        let behind = effects::over(effects::fill(theme.bg)?, effects::input("behind")?)?;
-        let soft = effects::blur(behind, 1.5 * self.painter.scale)?;
+        let compositor = &self.mover.compositor;
+        let (behind, soft) = match self.glass.filter(|_| self.live && !covered) {
+            Some(tint) => {
+                let glass = effects::live(effects::input("behind")?)?;
+                let behind = compositor.CreateHostBackdropBrush()?;
+                (behind, effects::tinted(glass, theme.bg, tint)?)
+            }
+            None => {
+                let there = effects::over(effects::fill(theme.bg)?, effects::input("behind")?)?;
+                let soft = effects::blur(there, 1.5 * self.painter.scale)?;
+                (compositor.CreateBackdropBrush()?, soft)
+            }
+        };
         let effect = effects::mask(
             effects::readable(soft, dark, light)?,
             effects::input("shape")?,
         )?;
-        let compositor = &self.mover.compositor;
-        effects::brush(
-            compositor,
-            &effect,
-            &[
-                ("behind", &compositor.CreateBackdropBrush()?.cast()?),
-                ("shape", shape),
-            ],
-        )?
-        .cast()
+        let inputs = [("behind", &behind.cast()?), ("shape", shape)];
+        effects::brush(compositor, &effect, &inputs)?.cast()
     }
 }
 
@@ -644,6 +650,7 @@ pub mod tests {
                 rem: 17.5,
                 ambient: true,
                 glass: glass.then_some(0.25),
+                live: glass,
             };
             run(&kit, &root, &mut leaving);
             // As the program does after every message. Thousands of visuals left there take seconds to drop.

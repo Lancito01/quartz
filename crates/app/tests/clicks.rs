@@ -499,7 +499,7 @@ fn clicks_stop_on_the_bar_or_go_through() {
         assert_eq!(spots.map(at), [input; 2]);
         assert!(feeler().is_none());
         assert!(bar.ask(&["click-through", "on"]).0);
-        assert!(tip(&through(true)).contains("start Quartz again"));
+        assert!(tip(&through(true)).is_empty());
         assert!(spots.map(at).iter().all(|window| *window != input));
         assert!(feeler().is_some());
         bar.set("bar.hoverFade", "off");

@@ -9,6 +9,7 @@ use quartz_core::{flyout::Role, tips};
 #[derive(Clone, Copy, PartialEq)]
 enum About {
     HideWorkspaces,
+    HideGear,
     ShowTray,
 }
 
@@ -16,6 +17,7 @@ impl About {
     fn title(self) -> &'static str {
         match self {
             Self::HideWorkspaces => "Hide Workspaces?",
+            Self::HideGear => "Hide the settings button?",
             Self::ShowTray => "Show the tray?",
         }
     }
@@ -23,14 +25,14 @@ impl About {
     /// What's on the buttons, and what those are called.
     fn names(self) -> [&'static str; 2] {
         match self {
-            Self::HideWorkspaces => ["Hide", "Keep"],
+            Self::HideWorkspaces | Self::HideGear => ["Hide", "Keep"],
             Self::ShowTray => ["Show", "Leave off"],
         }
     }
 
     fn ids(self) -> [&'static str; 2] {
         match self {
-            Self::HideWorkspaces => ["question=hide", "question=keep"],
+            Self::HideWorkspaces | Self::HideGear => ["question=hide", "question=keep"],
             Self::ShowTray => ["question=show", "question=keep"],
         }
     }
@@ -98,6 +100,9 @@ fn about(ask: &Ask, settings: &Settings) -> Option<About> {
         "sections.workspaces" if *value == false => {
             (!settings.is_hidden(Item::Workspaces)).then_some(About::HideWorkspaces)
         }
+        "sections.gear" if *value == false => {
+            (!settings.is_hidden(Item::Gear)).then_some(About::HideGear)
+        }
         "sections.tray" if *value != false => {
             settings.is_hidden(Item::Tray).then_some(About::ShowTray)
         }
@@ -120,6 +125,7 @@ impl Panel {
         };
         let text = match about {
             About::HideWorkspaces => tips::without_workspaces(&settings.keys, label),
+            About::HideGear => tips::WITHOUT_GEAR.into(),
             About::ShowTray => tips::WITH_TRAY.into(),
         };
         let painter = &self.painter;

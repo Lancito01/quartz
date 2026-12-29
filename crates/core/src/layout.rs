@@ -200,6 +200,8 @@ const GIVES_WAY: [Step; 20] = [
 
 /// How many places the icons of windows have when it's tight, with that of how many more there are.
 const ICON_SLOTS: usize = 4;
+/// How much longer than its room a title can be to get more of it, in font sizes.
+const ALMOST: f32 = 2.0;
 
 /// What the parts look like by the room there is.
 #[derive(Clone, Copy)]
@@ -470,7 +472,13 @@ fn media(settings: &Settings, content: &Content, room: Room) -> (MediaPlaces, f3
     let shift = hovered.title.x - rest.title.x;
     let least = content.progress.max(4.0 * rem) + shift;
     let most = if room.long_title { 14.0 } else { 6.0 } * rem;
-    let text = content.title.unwrap_or_default();
+    let text = content.title.unwrap_or_default().ceil();
+    // One that's hardly longer has all of its room: it would lose a part of a letter, and there's nothing to scroll for.
+    let most = if text <= most + ALMOST * rem {
+        text.max(most)
+    } else {
+        most
+    };
     rest.title.width = text.clamp(6.0 * rem, most).max(least);
     hovered.title.width = rest.title.width - shift;
     let mut width = rest.title.end();
@@ -515,7 +523,7 @@ fn show(settings: &Settings, content: &Content, item: Item) -> Show {
         Item::Disk => sections.disk,
         // Nobody can click it then.
         Item::Power => there(!content.through, sections.power),
-        Item::Gear => there(!content.through, Show::Always),
+        Item::Gear => there(!content.through, sections.gear),
     }
 }
 
@@ -1862,6 +1870,13 @@ mod tests {
                 .width
         };
         assert_eq!(width(400.0), width(4000.0));
+        // Either all of it is there, or so much is missing that it scrolls.
+        let rem = Settings::default().theme.font_size;
+        let most = 14.0 * rem;
+        let grown = |title| width(title) - width(4000.0);
+        assert_eq!(grown(most + 0.3), 1.0);
+        assert_eq!(grown(most + ALMOST * rem), ALMOST * rem);
+        assert_eq!(grown(most + ALMOST * rem + 1.0), 0.0);
         assert!(width(190.0) > width(150.0));
     }
 

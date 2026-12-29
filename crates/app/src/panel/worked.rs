@@ -160,13 +160,19 @@ fn shown(text: &str, base: &Shown) -> Shown {
 /// The marked tile is drawn around the one that's set, however it was set.
 #[test]
 fn every_list_marks_what_is_set() {
-    let start = r#"{"skin":"glass","theme":{"adaptive":true,"preset":"nord","lightBackdropPreset":"catppuccin-latte","darkBackdropPreset":"catppuccin-mocha"}}"#;
+    let start = r#"{"skin":"glass","theme":{"adaptive":true,"preset":"catppuccin-frappe"}}"#;
     let mut worked = Worked::new(start, Shown::default());
     let drawn = |worked: &Worked, path: &str| worked.panel.report()["drawn"][path].clone();
-    let (light, dark) = ("theme.lightBackdropPreset", "theme.darkBackdropPreset");
-    assert_eq!(drawn(&worked, light), "catppuccin-latte");
-    assert_eq!(drawn(&worked, dark), "catppuccin-mocha");
-    for (path, name) in [(light, "rose-pine-dawn"), (dark, "nord"), (light, "nord")] {
+    let (family, side, dark) = ("palette.family", "palette.side", "palette.dark");
+    assert_eq!(drawn(&worked, family), "catppuccin");
+    assert_eq!(drawn(&worked, dark), "catppuccin-frappe");
+    for (path, name) in [
+        (dark, "catppuccin-macchiato"),
+        (family, "rose-pine"),
+        (dark, "rose-pine-moon"),
+        (family, "nord"),
+        (family, "tau"),
+    ] {
         assert_eq!(worked.click(&format!("{path}={name}")), [path]);
         assert_eq!(drawn(&worked, path), name, "{path}");
         let spoken = worked.panel.spoken().into_iter();
@@ -178,11 +184,14 @@ fn every_list_marks_what_is_set() {
         assert_eq!(marked, [format!("{path}={name}")]);
     }
     worked.show(start);
-    assert_eq!(drawn(&worked, light), "catppuccin-latte");
+    assert_eq!(drawn(&worked, dark), "catppuccin-frappe");
     worked.click("theme.adaptive");
-    assert_eq!(drawn(&worked, "theme.preset"), "nord");
-    worked.click("theme.preset=tau");
-    assert_eq!(drawn(&worked, "theme.preset"), "tau");
+    // Light has one variant, so there's nothing to pick from.
+    worked.click("palette.side=light");
+    assert_eq!(drawn(&worked, side), "light");
+    assert!(drawn(&worked, dark).is_null());
+    worked.click("palette.side=dark");
+    assert_eq!(drawn(&worked, dark), "catppuccin-frappe");
     worked.panel.turn_to("tiling").unwrap();
     worked.click("tiling.layout=grid");
     assert_eq!(drawn(&worked, "tiling.layout"), "grid");
@@ -507,6 +516,73 @@ fn a_dragged_colour_makes_the_window_again_once() {
     assert!(after != before && worked.settings().theme.colors == last);
     worked.show(&worked.text.clone());
     assert!(drawn(&worked) == after);
+}
+
+/// A colour that was changed is one theme's, the dark or the light one, and only that theme's gets taken away again.
+#[test]
+fn a_changed_colour_stays_with_its_theme() {
+    let red = r##""colors":{"nord":{"accent":"#ff0000"}}"##;
+    let with = |theme: &str| format!(r#"{{"theme":{{{theme},{red}}}}}"#);
+    let kept = |worked: &Worked| worked.settings().theme.colors["nord"]["accent"] == "#ff0000";
+
+    // Another theme has nothing to take away.
+    let mut worked = Worked::new(&with(r#""preset":"dracula""#), Shown::default());
+    worked.panel.turn_to("appearance").unwrap();
+    worked.click("theme.colors=accent");
+    assert_eq!(worked.click("colour.hex=clear"), [""; 0]);
+    assert_eq!(worked.click("colors.reset"), [""; 0]);
+    assert!(kept(&worked));
+}
+
+#[test]
+fn the_other_side_of_a_theme_has_colours_of_its_own() {
+    let red = r##""colors":{"nord":{"accent":"#ff0000"}}"##;
+    let with = |theme: &str| format!(r#"{{"theme":{{{theme},{red}}}}}"#);
+    let kept = |worked: &Worked| worked.settings().theme.colors["nord"]["accent"] == "#ff0000";
+
+    // With something light behind, the light side is seen and what's changed is its own.
+    let base = Shown {
+        light: Some(true),
+        ..Shown::default()
+    };
+    let mut worked = Worked::new(&with(r#""preset":"nord","adaptive":true"#), base);
+    worked.panel.turn_to("appearance").unwrap();
+    worked.click("theme.colors=accent");
+    assert_eq!(worked.click("colour.hex=clear"), [""; 0]);
+    let [x, y, width, height] = worked.place("colour.field");
+    worked.input(Input::Down(x + width / 2, y + height / 2));
+    worked.input(Input::Up(x + width / 2, y + height / 2));
+    assert!(worked.settings().theme.colors["nord-light"].contains_key("accent"));
+    assert!(kept(&worked));
+    assert_eq!(worked.click("colour.hex=clear"), ["theme.colors"]);
+    assert!(!worked.settings().theme.colors.contains_key("nord-light"));
+    assert!(kept(&worked));
+
+    // All of that theme's at once.
+    worked.input(Input::Down(x + width / 2, y + height / 2));
+    worked.input(Input::Up(x + width / 2, y + height / 2));
+    assert_eq!(worked.click("colors.reset"), ["theme.colors"]);
+    assert!(!worked.settings().theme.colors.contains_key("nord-light"));
+    assert!(kept(&worked));
+}
+
+/// The settings button is only hidden after a yes, which says how to get here without it.
+#[test]
+fn hiding_the_settings_button_is_asked_about() {
+    let mut worked = Worked::new("", Shown::default());
+    worked.panel.turn_to("sections").unwrap();
+    worked.click("arrangement=gear");
+    assert_eq!(worked.click("sections.gear=false"), [""; 0]);
+    let said = |worked: &Worked| {
+        let spoken = worked.panel.spoken().into_iter();
+        spoken.map(|(node, ..)| node.name).collect::<Vec<_>>().join("\n")
+    };
+    assert!(said(&worked).contains("right-clicking anywhere on the bar"));
+    assert_eq!(worked.click("question=keep"), [""; 0]);
+    assert!(!worked.settings().is_hidden(Item::Gear));
+    worked.click("sections.gear=false");
+    assert_eq!(worked.click("question=hide"), ["sections.gear"]);
+    assert!(worked.settings().is_hidden(Item::Gear));
 }
 
 /// Parts go between the bar and the box of hidden ones, by the pointer, keys and a screen reader.

@@ -5,6 +5,7 @@ use super::{App, Event};
 use quartz_core::{
     calendar::{self, Day},
     events::{Entry, Source, sources},
+    home::own,
     settings::Item,
 };
 use quartz_platform::{
@@ -83,8 +84,21 @@ impl App {
         }
     }
 
-    /// What's on in these days, which is only worked out once. None if no calendar is chosen.
+    /// What's on in these days: one's own events, and those of the calendars chosen. None if there's neither.
     pub(super) fn events(&self, days: [Day; 2]) -> Option<Rc<Vec<Entry>>> {
+        let mine = own::between(self.own_events(), days);
+        let read = self.read_events(days);
+        if mine.is_empty() {
+            return read;
+        }
+        let mut all = mine;
+        all.extend(read.iter().flat_map(|read| read.iter().cloned()));
+        sort(&mut all);
+        Some(Rc::new(all))
+    }
+
+    /// Those of the calendars chosen, which are only worked out once. None if none is.
+    fn read_events(&self, days: [Day; 2]) -> Option<Rc<Vec<Entry>>> {
         self.diary.looked.as_ref()?;
         let mut made = self.diary.made.borrow_mut();
         if let Some((_, all)) = made.iter().find(|(of, _)| *of == days) {
@@ -93,7 +107,7 @@ impl App {
         let feeds = self.diary.known.iter().flat_map(|known| &known.feeds);
         let all = feeds.flat_map(|feed| feed.between(days[0], days[1], &clock::here));
         let mut all: Vec<Entry> = all.collect();
-        all.sort_by(|a, b| (!a.whole_day, a).cmp(&(!b.whole_day, b)));
+        sort(&mut all);
         // The same calendar can be there twice.
         all.dedup();
         let all = Rc::new(all);
@@ -119,8 +133,15 @@ impl App {
         let known = self.diary.known.as_ref();
         calendar::Agenda {
             entries,
-            known: known.is_some(),
+            // Without any calendar to read, there's nothing to wait for.
+            known: known.is_some() || self.diary.looked.is_none(),
             trouble: known.and_then(|known| known.trouble.as_deref()),
+            own: Some(self.own_editor()),
         }
     }
+}
+
+/// Whole days first.
+fn sort(all: &mut [Entry]) {
+    all.sort_by(|a, b| (!a.whole_day, a).cmp(&(!b.whole_day, b)));
 }

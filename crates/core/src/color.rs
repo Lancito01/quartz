@@ -52,6 +52,15 @@ impl Theme {
         self.bg.luminance() < self.text.luminance()
     }
 
+    /// The logo's colours: its body from corner to corner, and what's on it. `tools/logos.ps1` draws the icons in the same.
+    pub fn logo(&self) -> [Rgb; 3] {
+        if self.name.starts_with("tau") {
+            [Rgb(0xff9a2e), Rgb(0xf04a12), Rgb(0xffffff)]
+        } else {
+            [self.volume_end, self.volume_start, self.bg]
+        }
+    }
+
     /// A tone a step away from the background, for grooves and wells.
     pub fn surface(&self) -> Rgb {
         self.bg.mix(self.text, 0.11)
@@ -104,17 +113,6 @@ impl Theme {
     }
 }
 
-/// From this much of a tint on, texts on glass can be read over anything.
-pub const READABLE: f32 = 0.3;
-
-/// How much of what's behind glass can come through, as `held_back` says. Glass without a tint is clear, as that's what was
-/// asked for, and in between it goes over from one to the other.
-pub fn through_glass(theme: &Theme, tint: f32) -> (f32, f32) {
-    let (part, more) = held_back(theme, tint);
-    let by = (tint / READABLE).min(1.0);
-    (1.0 - (1.0 - part) * by, more * by)
-}
-
 /// How much of what's behind a tint can come through for a text over it to be read: each channel times the first number,
 /// plus the second. Without this, something white behind dark glass gives a grey in the middle, over which none can.
 pub fn held_back(theme: &Theme, tint: f32) -> (f32, f32) {
@@ -139,16 +137,14 @@ pub const MIDDLE: f32 = 0.47;
 
 /// Whether the same one of a dark and a light text reads over this glass whatever is behind it, or as good as.
 pub fn is_steady(theme: &Theme, tint: f32) -> bool {
-    let (part, more) = through_glass(theme, tint);
-    let over = |level: f32| {
-        let level = (level.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let over = |level: u32| {
         let [r, g, b] = theme.bg.mix(Rgb(level * 0x010101), 1.0 - tint).channels();
         0.299 * r + 0.587 * g + 0.114 * b
     };
     if theme.is_dark() {
-        over(part + more) < MIDDLE + 0.03
+        over(255) < MIDDLE + 0.03
     } else {
-        over(more) > MIDDLE - 0.03
+        over(0) > MIDDLE - 0.03
     }
 }
 
@@ -166,8 +162,8 @@ mod tests {
     #[test]
     fn a_text_needs_no_look_behind_enough_of_a_tint() {
         for theme in &crate::presets::PRESETS {
-            let steady = [0.0, 0.1, 0.25, 0.3, 0.9].map(|tint| is_steady(theme, tint));
-            assert_eq!(steady, [false, false, true, true, true], "{}", theme.name);
+            let steady = [0.0, 0.1, 0.25, 0.7, 0.9].map(|tint| is_steady(theme, tint));
+            assert_eq!(steady, [false, false, false, true, true], "{}", theme.name);
         }
     }
 
@@ -198,27 +194,14 @@ mod tests {
     }
 
     #[test]
-    fn text_on_glass_can_be_read_over_anything() {
+    fn text_on_glass_can_be_read_over_anything_at_first() {
+        let tint = crate::settings::Settings::default().glass.tint;
         for theme in &PRESETS {
-            for tint in [READABLE, 0.55, 0.8, 1.0] {
-                let (part, more) = through_glass(theme, tint);
-                for level in [0.0, 0.5, 1.0] {
-                    let grey = ((level * part + more) * 255.0_f32).round() as u32;
-                    let behind = theme.bg.mix(Rgb(grey * 0x010101), 1.0 - tint);
-                    let contrast = theme.text.contrast(behind);
-                    assert!(contrast > 4.2, "{} {tint} {level}: {contrast}", theme.name);
-                }
-                assert!(tint == 1.0 || part > 0.1, "{} {tint}: {part}", theme.name);
+            for grey in [0, 0x808080, 0xffffff] {
+                let contrast = theme.text.contrast(theme.bg.mix(Rgb(grey), 1.0 - tint));
+                assert!(contrast > 3.0, "{} {grey:x}: {contrast}", theme.name);
             }
         }
-        // Without a tint it's clear, in every theme.
-        assert!(
-            PRESETS
-                .iter()
-                .all(|theme| through_glass(theme, 0.0) == (1.0, 0.0))
-        );
-        // Enough tint needs nothing held back.
-        assert_eq!(through_glass(&PRESETS[0], 1.0), (1.0, 0.0));
     }
 
     #[test]
@@ -227,6 +210,5 @@ mod tests {
             let contrast = theme.text.contrast(theme.bg);
             assert!(contrast > 4.5, "{} has {contrast}", theme.name);
         }
-        assert_eq!(PRESETS.iter().filter(|t| !t.is_dark()).count(), 2);
     }
 }

@@ -79,7 +79,7 @@ fn settings_window(bar: &Running) {
         }
     };
 
-    click("theme.preset=nord");
+    click("palette.family=nord");
     bar.until("nord", |s| s["theme"] == "nord");
     saved("/theme/preset", "nord".into());
     assert_eq!(file()["mine"], 1, "what isn't ours was lost");
@@ -242,8 +242,8 @@ fn settings_window(bar: &Running) {
     bar.until("the first page again", |s| {
         s["settings"]["page"] == "appearance"
     });
-    // The three of the glass and the switch for the adaptive theme are before the palettes.
-    (0..5).for_each(|_| key(TAB));
+    // The three of the glass are before the palettes.
+    (0..4).for_each(|_| key(TAB));
     key(RIGHT);
     let theme = bar.until("another theme", |s| s["theme"] != "nord")["theme"].clone();
     saved("/theme/preset", theme);
@@ -652,8 +652,9 @@ fn follows_the_monitors() {
     send(first, WM_MOUSELEAVE, 0);
     bar.until("none faded", |s| faded(s) == [false, false]);
     bar.set("bar.clickThrough", "true");
-    let status = bar.until("a way out", |s| s["tip"].is_string());
-    assert!(names(&status).iter().any(|name| status["tipOn"] == *name));
+    // It says nothing about it.
+    let status = bar.until("clicks going through", |s| s["clickThrough"] == true);
+    assert!(status["tip"].is_null(), "{status:#}");
     bar.set("bar.clickThrough", "false");
 
     // One gets other scaling. The other's window stays, and so does its own.

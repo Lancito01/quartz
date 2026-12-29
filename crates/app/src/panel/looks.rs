@@ -32,7 +32,26 @@ fn wrapped(text: &str) -> Vec<String> {
     lines
 }
 
+/// What the button that shows the fonts is, among them.
+pub(super) const LIST: &str = "list";
+
 impl Shown {
+    pub(super) fn is_glass(&self) -> bool {
+        let settings = &self.settings;
+        settings.skin == Skin::Glass && settings.glass.backdrop == Backdrop::Live
+    }
+
+    /// What's over the glass: the tint of the bar, however little that is.
+    pub(super) fn ground(&self) -> windows::UI::Color {
+        let tint = self.settings.glass.tint;
+        color(self.theme().bg, if self.is_glass() { tint } else { 1.0 })
+    }
+
+    /// The colours of the window: those of the main bar.
+    pub(super) fn theme(&self) -> Theme {
+        self.settings.theme_over(self.light)
+    }
+
     /// What's picked and unfolded stays as it was.
     pub(super) fn keep(&mut self, before: &Shown) {
         (self.color, self.hsl, self.unfolded) = (before.color, before.hsl, before.unfolded);
@@ -42,15 +61,42 @@ impl Shown {
     /// The picked colour, as it's set or as the theme has it.
     fn picked_color(&self) -> Option<(Rgb, f32)> {
         let one = &NAMES[self.color?];
-        let drawn = one.of(&self.settings.theme());
+        let drawn = one.of(&self.theme());
         Some(match self.own_color(one.name).and_then(colors::parse) {
             Some(Written::Rgb(rgb, alpha)) => (rgb, alpha.unwrap_or(drawn.1)),
             _ => drawn,
         })
     }
 
+    /// What was changed here is of the theme that's seen, which by what's behind may be the other side of the one picked.
     fn own_color(&self, name: &str) -> Option<&str> {
-        self.settings.theme.colors.get(name).map(String::as_str)
+        let own = self.settings.theme.colors.get(self.theme().name)?;
+        own.get(name).map(String::as_str)
+    }
+
+    /// Whether the picked colour was changed on that theme.
+    pub(super) fn is_own(&self) -> bool {
+        let name = self.color.map(|at| NAMES[at].name);
+        name.is_some_and(|name| self.own_color(name).is_some())
+    }
+
+    /// Changes a colour of the theme that's seen, or with `Null` gives it the theme's own again.
+    fn recolor(&self, one: &'static colors::Named, value: Value) -> Option<Ask> {
+        let seen = self.theme().name;
+        if value.is_null() && self.own_color(one.name).is_none() {
+            return None;
+        }
+        if seen == self.settings.theme.preset {
+            return Some(Ask::Set(one.path, value));
+        }
+        let mut all = self.settings.theme.colors.clone();
+        let own = all.entry(seen.to_owned()).or_default();
+        match value.as_str() {
+            Some(text) => _ = own.insert(one.name.to_owned(), text.to_owned()),
+            None => _ = own.remove(one.name),
+        }
+        all.retain(|_, own| !own.is_empty());
+        Some(Ask::Set("theme.colors", json!(all)))
     }
 
     /// The field and the lightness follow the colour, but keep what a grey can't say.
@@ -119,16 +165,18 @@ impl Shown {
             }
             Control::Fonts => {
                 let current = &self.settings.theme.font_family;
+                let name = if current.is_empty() {
+                    "Figtree"
+                } else {
+                    current
+                };
+                let button = pair(LIST, name);
                 if !self.unfolded {
-                    let name = if current.is_empty() {
-                        "Figtree"
-                    } else {
-                        current
-                    };
-                    return vec![pair(current, name)];
+                    return vec![button];
                 }
                 let installed = self.fonts.iter().map(|name| pair(name, name));
-                std::iter::once(pair("", "Figtree"))
+                [button, pair("", "Figtree")]
+                    .into_iter()
                     .chain(installed.filter(|(name, _)| name != "Figtree"))
                     .collect()
             }
@@ -171,12 +219,16 @@ impl Panel {
     pub(super) fn look_asked(&mut self, ask: Ask) -> Result<std::result::Result<Option<Ask>, Ask>> {
         let set = |path, value| Ok(Ok(Some(Ask::Set(path, value))));
         let done = Ok(Ok(None));
+        let recolor = |shown: &Shown, one, value| Ok(Ok(shown.recolor(one, value)));
         let picked = self.shown.color.map(|at| &NAMES[at]);
         match ask {
-            Ask::Do(Action::ResetColor) => match picked {
-                Some(one) => set(one.path, Value::Null),
-                None => done,
-            },
+            Ask::Do(Action::ResetTheme) => {
+                let mut all = self.shown.settings.theme.colors.clone();
+                match all.remove(self.shown.theme().name) {
+                    Some(_) => set("theme.colors", json!(all)),
+                    None => done,
+                }
+            }
             Ask::Set("theme.colors", value) => {
                 let at = NAMES.iter().position(|one| value == one.name);
                 let open = at.filter(|at| self.shown.color != Some(*at));
@@ -188,8 +240,8 @@ impl Panel {
             }
             Ask::Set("theme.fontFamily", value) => {
                 let name = text_of(&value);
-                if !self.shown.unfolded {
-                    self.show_looks(|shown| shown.unfolded = true)?;
+                if name == LIST {
+                    self.show_looks(|shown| shown.unfolded = !shown.unfolded)?;
                     return done;
                 }
                 self.show_looks(|shown| shown.unfolded = false)?;
@@ -218,11 +270,11 @@ impl Panel {
                     _ => {
                         let text = text_of(&value).trim().to_owned();
                         return match colors::parse(&text) {
-                            _ if text.is_empty() => set(one.path, Value::Null),
+                            _ if text.is_empty() => recolor(&self.shown, one, Value::Null),
                             Some(Written::Like(name, None)) if colors::named(&name).is_some() => {
-                                set(one.path, json!(format!("var(--{name})")))
+                                recolor(&self.shown, one, json!(format!("var(--{name})")))
                             }
-                            _ => set(one.path, json!(text)),
+                            _ => recolor(&self.shown, one, json!(text)),
                         };
                     }
                 }
@@ -232,7 +284,7 @@ impl Panel {
                 if self.shown.picked_color().is_some_and(|(now, _)| now == rgb) {
                     return done;
                 }
-                set(one.path, written(rgb))
+                recolor(&self.shown, one, written(rgb))
             }
             other => Ok(Err(other)),
         }
@@ -366,21 +418,27 @@ impl Builder<'_> {
     ) -> Result<Widget> {
         let theme = &self.theme;
         let current = &shown.settings.theme.font_family;
-        for (tile, (value, name)) in place
-            .options
-            .iter()
-            .zip(shown.looks_offered(&Control::Fonts))
-        {
-            let on = value == *current && shown.unfolded;
+        let offered = shown.looks_offered(&Control::Fonts).into_iter();
+        for (index, (tile, (value, name))) in place.options.iter().zip(offered).enumerate() {
+            let is_button = index == 0;
+            let value = if is_button { current.clone() } else { value };
+            let on = value == *current && !is_button;
             let (rgb, alpha) = if on {
                 (self.tone, 1.0)
             } else {
                 (theme.text, 0.08)
             };
-            self.round(body, *tile, 10.0, rgb, alpha)?;
-            let at = (tile.x + tile.width / 2.0, tile.y + tile.height / 2.0);
+            let radius = if is_button { 12.0 } else { 10.0 };
+            self.round(body, *tile, radius, rgb, alpha)?;
+            let mut at = (tile.x + tile.width / 2.0, tile.y + tile.height / 2.0);
             let rgb = if on { theme.bg } else { theme.text };
-            let room = tile.width - 16.0;
+            let mut room = tile.width - 16.0;
+            if is_button {
+                let place = (tile.end() - 25.0, at.1 - 7.0);
+                self.icon(body, Icon::Chevron(shown.unfolded), place, 14.0, rgb)?;
+                room -= 22.0;
+                at.0 -= 11.0;
+            }
             // In itself, if that can be read. Our own has no name there.
             if !value.is_empty() && self.painter.has_letters(&value) {
                 let size = SMALL + 2.0;

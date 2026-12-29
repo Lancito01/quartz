@@ -93,8 +93,20 @@ fn colours_font_warning_export_and_import() {
     bar.settings_picture("picker");
     click(&bar, "colour.field");
     bar.until("a colour from the field", |s| s["colors"][2] != accent);
-    click(&bar, "colour.hex=record");
+    // The field starts with the colour that's there: only its last digit is written anew.
+    let picked = bar.settled()["colors"][2].as_str().unwrap().to_owned();
+    let digit = if picked.ends_with('0') { '1' } else { '0' };
     let panel = bar.settings();
+    click(&bar, "colour.hex=record");
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    bar.settings_picture("typing");
+    post(panel, WM_KEYDOWN, VK_END.0.into());
+    post(panel, WM_KEYDOWN, VK_BACK.0.into());
+    post(panel, WM_CHAR, digit as usize);
+    post(panel, WM_KEYDOWN, VK_RETURN.0.into());
+    let edited = format!("{}{digit}", &picked[..6]);
+    bar.until("the code with another digit", |s| s["colors"][2] == edited);
+    click(&bar, "colour.hex=record");
     (0..12).for_each(|_| post(panel, WM_KEYDOWN, VK_DELETE.0.into()));
     (0..12).for_each(|_| post(panel, WM_KEYDOWN, VK_BACK.0.into()));
     "#ff2288"
@@ -103,17 +115,52 @@ fn colours_font_warning_export_and_import() {
     post(panel, WM_KEYDOWN, VK_RETURN.0.into());
     bar.until("the code that was typed", |s| s["colors"][2] == "#ff2288");
     bar.picture("own-accent");
+    // Changed, its code has the way back.
+    bar.settings_picture("changed");
+    // With the pointer on it, it says what it does, and the whole theme's button is below.
+    let [x, y, width, height] = bar.place("colour.hex=clear");
+    let [x, y] = [x + width / 2, y + height / 2];
+    let at = LPARAM(((y as isize & 0xffff) << 16) | (x as isize & 0xffff));
+    unsafe { PostMessageW(Some(panel), WM_MOUSEMOVE, WPARAM(0), at).unwrap() };
+    bar.until("what it does", |s| {
+        s["settings"]["tip"] == "Reset to default"
+    });
+    bar.settings_picture("rewind");
+    post(panel, WM_MOUSEWHEEL, ((-360i16) as u16 as usize) << 16);
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    bar.settings_picture("reset-theme");
+    post(panel, WM_MOUSEWHEEL, (360usize) << 16);
+    std::thread::sleep(std::time::Duration::from_millis(700));
     click(&bar, "colour.refs=cpu");
     bar.until("another colour's", |_| {
-        file()["theme"]["colors"]["accent"] == "var(--cpu)"
+        file()["theme"]["colors"]["tau"]["accent"] == "var(--cpu)"
     });
-    click(&bar, "colour.reset");
+    click(&bar, "colour.hex=clear");
     bar.until("the theme's own", |s| s["colors"][2] == accent);
 
+    // The button that opens this is hidden only after a yes.
+    bar.click("page sections");
+    bar.until("the sections", |s| has(s, "arrangement=gear"));
+    click(&bar, "arrangement=gear");
+    bar.until("its switch", |s| has(s, "sections.gear=false"));
+    click(&bar, "sections.gear=false");
+    bar.until("the question", |s| has(s, "question=hide"));
+    bar.settings_picture("no-gear");
+    click(&bar, "question=keep");
+    bar.until("no question", |s| !has(s, "question=hide"));
+    bar.click("page appearance");
+    bar.until("the looks", |s| has(s, "theme.fontFamily=list"));
+
     let narrow = bar.settled()["islands"].clone();
-    click(&bar, "theme.fontFamily=");
+    let list = "theme.fontFamily=list";
+    bar.settings_picture("font");
+    click(&bar, list);
     bar.until("the fonts", |s| has(s, "theme.fontFamily=Courier New"));
     bar.settings_picture("fonts");
+    click(&bar, list);
+    bar.until("them folded", |s| !has(s, "theme.fontFamily=Courier New"));
+    click(&bar, list);
+    bar.until("the fonts", |s| has(s, "theme.fontFamily=Courier New"));
     click(&bar, "theme.fontFamily=Courier New");
     bar.until("another font", |s| {
         s["islands"] != narrow && s["saved"] == true

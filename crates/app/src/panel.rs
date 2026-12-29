@@ -34,7 +34,7 @@ use quartz_core::{
         DOCK, HEADER, HEIGHT, Held, INSET, KEY, KEY_CLEAR, Layout, Rect, RowPlace, SMALL, TAB_GAP,
         TAB_ICON, TEXT, Target, WIDTH, layout, tiles,
     },
-    presets::{PRESETS, Theme},
+    presets::{PALETTES, PRESETS, Palette, Theme},
     settings::{Animations, Arrangement, Backdrop, Edge, Item, Settings, Skin},
     tiling::{Layout as Way, Named, Options, Tiling, layouts::Size},
     weather::Sky,
@@ -97,6 +97,8 @@ pub enum Ask {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Shown {
     pub settings: Settings,
+    /// Whether the main bar shows the light side of the palette, which this window goes along with.
+    pub light: Option<bool>,
     /// What's wrong with the file.
     pub problem: Option<String>,
     /// The value and the name of each monitor.
@@ -191,6 +193,23 @@ struct KeyLook {
 }
 
 impl KeyLook {
+    /// None for a row that isn't a field.
+    fn of_row(
+        row: &form::Row,
+        shown: &Shown,
+        typing: Option<&Field>,
+        recording: Option<&Recording>,
+    ) -> Option<Self> {
+        let mut look = match row.control {
+            Control::Text(empty) => Self::of_text(row.path, empty, shown, typing),
+            _ => Self::of(row.path, shown, recording)?,
+        };
+        if look.line.is_none() && !row.note.is_empty() {
+            look.line = Some((row.note.into(), false));
+        }
+        Some(look)
+    }
+
     fn of_text(path: &str, empty: &str, shown: &Shown, typing: Option<&Field>) -> Self {
         let text = typing.map_or_else(|| text_of(&shown.read(path)), |field| field.text.clone());
         let set = !text.is_empty();
@@ -209,7 +228,8 @@ impl KeyLook {
             } else {
                 empty.into()
             },
-            set,
+            // A colour's code is always there, with nothing to take away until it's been changed.
+            set: set && (path != "colour.hex" || shown.is_own()),
             recording: typing.is_some(),
             caret: typing.map(|field| (field.caret, field.anchor)),
             line_of_text: true,
@@ -303,6 +323,8 @@ struct Frame {
     root: ContainerVisual,
     pages: ContainerVisual,
     header: ContainerVisual,
+    /// The colour over the glass.
+    ground: windows::UI::Composition::CompositionColorBrush,
     bead: Round,
     tabs: Vec<Tab>,
 }
@@ -346,20 +368,6 @@ impl Drop for Panel {
     fn drop(&mut self) {
         unsafe { _ = DestroyWindow(self.window) };
     }
-}
-
-fn title(name: &str) -> String {
-    let mut words: Vec<String> = Vec::new();
-    for word in name.split('-') {
-        let mut letters = word.chars();
-        words.push(
-            letters
-                .next()
-                .map(|first| first.to_uppercase().chain(letters).collect())
-                .unwrap_or_default(),
-        );
-    }
-    words.join(" ")
 }
 
 pub fn item_icon(item: Item) -> Icon {
@@ -407,9 +415,14 @@ fn offers(control: &Control, shown: &Shown) -> Vec<(String, String)> {
     let part = |item| (text_of(&json!(item)), form::item_name(item).to_owned());
     match control {
         Control::Choice(options) => owned(options),
-        Control::Themes => PRESETS
+        Control::Shades(light) => Palette::of(&shown.settings.theme.preset)
+            .map_or(&[][..], |palette| palette.sides()[usize::from(*light)])
             .iter()
-            .map(|theme| (theme.name.to_owned(), title(theme.name)))
+            .map(|(name, label)| ((*name).to_owned(), (*label).to_owned()))
+            .collect(),
+        Control::Themes => PALETTES
+            .iter()
+            .map(|palette| (palette.id.to_owned(), palette.name.to_owned()))
             .collect(),
         Control::Monitors => shown.monitors.clone(),
         Control::Layouts => shown.layouts(),
@@ -622,7 +635,13 @@ impl Builder<'_> {
         Ok(visual)
     }
 
-    fn tile(&self, into: &ContainerVisual, rect: Rect, theme: &Theme, name: &str) -> Result<()> {
+    fn tile(
+        &self,
+        into: &ContainerVisual,
+        rect: Rect,
+        theme: &Theme,
+        palette: &Palette,
+    ) -> Result<()> {
         self.round(
             into,
             rect,
@@ -632,12 +651,25 @@ impl Builder<'_> {
         )?;
         self.text(
             into,
-            name,
+            palette.name,
             (SMALL + 0.5, true),
             theme.text,
             (rect.x + 12.0, rect.y + 19.0),
             0.0,
         )?;
+        // Which sides it has.
+        let sides = [
+            Icon::Moon,
+            Icon::Weather(quartz_core::weather::Sky::Clear, true),
+        ];
+        let there = sides
+            .into_iter()
+            .zip(palette.sides())
+            .filter(|(_, side)| !side.is_empty());
+        for (at, (icon, _)) in there.collect::<Vec<_>>().into_iter().rev().enumerate() {
+            let x = rect.end() - 23.0 - 16.0 * at as f32;
+            self.icon(into, icon, (x, rect.y + 13.0), 12.0, theme.text)?;
+        }
         // A small bar in its own colours.
         let bar = Rect::new(rect.x + 8.0, rect.y + 38.0, rect.width - 16.0, 25.0);
         self.round(into, bar, 10.0, theme.bg, 1.0)?;
@@ -819,8 +851,8 @@ impl Panel {
         Builder {
             mover: &self.mover,
             painter: &self.painter,
-            theme: self.shown.settings.theme(),
-            tone: tone(&self.shown.settings.theme(), self.index),
+            theme: self.shown.theme(),
+            tone: tone(&self.shown.theme(), self.index),
         }
     }
 
@@ -841,15 +873,19 @@ impl Panel {
         let can_join = self.shown.settings.can_join() && !self.shown.settings.media.join_clock;
         let new = can_join && !before.settings.can_join() && self.place_of(Control::Map).is_some();
         self.offers_join = can_join && (self.offers_join || new);
-        let looks = |s: &Settings| {
+        let looks = |shown: &Shown| {
+            let s = &shown.settings;
+            let picked = s.theme.picked();
             (
-                s.theme.preset.clone(),
+                shown.theme().name,
+                [false, true].map(|light| picked.side(light).map(str::to_owned)),
                 s.skin,
                 s.glass.backdrop,
                 s.theme.font_family.clone(),
             )
         };
         // Making everything again takes far longer than a frame, so not with each move over a colour's field.
+        self.frame.ground.SetColor(self.shown.ground())?;
         self.stale |= before.settings.theme.colors != self.shown.settings.theme.colors;
         let rows = |s: &Settings| {
             PAGES[self.index]
@@ -860,7 +896,7 @@ impl Panel {
                 .collect::<Vec<_>>()
         };
         if (self.stale && !self.holding)
-            || looks(&before.settings) != looks(&self.shown.settings)
+            || looks(&before) != looks(&self.shown)
             || (&before.problem, &before.trouble) != (&self.shown.problem, &self.shown.trouble)
         {
             self.stale = false;
@@ -995,15 +1031,8 @@ impl Panel {
                 let path = place.row.path;
                 let recording = self.recording.as_ref().filter(|r| r.row == index);
                 let typing = self.typing.as_ref().filter(|typing| typing.path == path);
-                let look = match place.row.control {
-                    Control::Text(empty) => Some(KeyLook::of_text(
-                        path,
-                        empty,
-                        &self.shown,
-                        typing.map(|typing| &typing.field),
-                    )),
-                    _ => KeyLook::of(path, &self.shown, recording),
-                };
+                let typing = typing.map(|typing| &typing.field);
+                let look = KeyLook::of_row(place.row, &self.shown, typing, recording);
                 let Some(look) = look else {
                     return Ok(());
                 };
@@ -1079,7 +1108,7 @@ impl Panel {
         let place = &self.page.layout.rows[row];
         let (path, left) = (place.row.path, place.control.x + FIELD);
         if self.typing.as_ref().map(|typing| typing.path) != Some(path) {
-            let text = text_of(&form::value(&self.shown.settings, path));
+            let text = text_of(&self.shown.read(path));
             let field = Field::new(&text);
             self.typing = Some(Typing { path, field });
         }
@@ -1100,7 +1129,7 @@ impl Panel {
         };
         self.follow_all()?;
         let text = field.text.trim();
-        let same = form::value(&self.shown.settings, path) == text;
+        let same = self.shown.read(path) == text;
         Ok((!same).then(|| Ask::Set(path, json!(text))))
     }
 
@@ -1255,8 +1284,8 @@ impl Panel {
         let build = Builder {
             mover: &self.mover,
             painter: &self.painter,
-            theme: self.shown.settings.theme(),
-            tone: tone(&self.shown.settings.theme(), index),
+            theme: self.shown.theme(),
+            tone: tone(&self.shown.theme(), index),
         };
         self.frame.show(&build, &self.page.layout, index)?;
         self.settle()
@@ -1382,9 +1411,7 @@ impl Panel {
                         Some(Ask::Set(path, control.switched(&now, !control.is_on(&now))))
                     }
                     Control::Button(action, _) => Some(Ask::Do(action)),
-                    Control::Fonts => {
-                        Some(Ask::Set(path, json!(self.shown.settings.theme.font_family)))
-                    }
+                    Control::Fonts => Some(Ask::Set(path, json!(looks::LIST))),
                     Control::Colors => {
                         let picked = self.shown.color.unwrap_or(0);
                         Some(Ask::Set(
@@ -1429,10 +1456,13 @@ impl Panel {
             | Control::Text(_)
             | Control::Field
             | Control::Lines(_) => None,
+            Control::Fonts if !self.shown.unfolded => None,
             _ => {
+                // The first is the button that unfolds the fonts.
+                let least = i32::from(row.control == Control::Fonts);
                 let count = offers(&row.control, &self.shown).len() as i32;
                 let now = chosen(&row.control, &value, &self.shown).map_or(-1, |now| now as i32);
-                let next = (now + by).clamp(0, count - 1);
+                let next = (now + by).clamp(least, count - 1);
                 if next == now {
                     None
                 } else {
@@ -1791,6 +1821,11 @@ impl Panel {
                     let name = around.map(|at| offered.swap_remove(at).0);
                     Some((place.row.path.to_owned(), json!(name)))
                 }
+                Widget::Choice { current, .. } => {
+                    let mut offered = offers(&place.row.control, &self.shown);
+                    let name = current.map(|at| offered.swap_remove(at).0);
+                    Some((place.row.path.to_owned(), json!(name)))
+                }
                 _ => None,
             })
             .collect();
@@ -1975,8 +2010,7 @@ fn open(
     scroll: f32,
     tall: f32,
 ) -> Result<(Frame, Page)> {
-    let settings = &shown.settings;
-    let theme = settings.theme();
+    let theme = shown.theme();
     let build = Builder {
         mover,
         painter,
@@ -1998,8 +2032,7 @@ fn open(
         visual.SetBrush(&brush)?;
         root.Children()?.InsertAtTop(&visual)
     };
-    let glass = settings.skin == Skin::Glass && settings.glass.backdrop == Backdrop::Live;
-    if glass {
+    if shown.is_glass() {
         let effect = effects::saturate(effects::input("behind")?, 1.5)?;
         back(
             effects::brush(
@@ -2010,12 +2043,8 @@ fn open(
             .cast()?,
         )?;
     }
-    // There's more to read here than on the bar, so less shows through.
-    back(
-        compositor
-            .CreateColorBrushWithColor(color(theme.bg, if glass { 0.8 } else { 1.0 }))?
-            .cast()?,
-    )?;
+    let ground = compositor.CreateColorBrushWithColor(shown.ground())?;
+    back(ground.cast()?)?;
 
     let container = || -> Result<ContainerVisual> {
         let visual = compositor.CreateContainerVisual()?;
@@ -2029,9 +2058,23 @@ fn open(
         "Quartz",
         (15.0, true),
         theme.text,
-        (22.0, 24.0),
+        (50.0, 24.0),
         0.0,
     )?;
+    let logo = compositor.CreateSpriteVisual()?;
+    let size = painter.px(24.0).round();
+    let colors = quartz_core::color::theme(theme.name)
+        .unwrap_or(&theme)
+        .logo();
+    let surface = painter.surface(size, size, |canvas| canvas.logo(size, colors))?;
+    logo.SetSize(Vector2 { X: size, Y: size })?;
+    logo.SetOffset(Vector3 {
+        X: painter.px(18.0).round(),
+        Y: painter.px(12.0).round(),
+        Z: 0.0,
+    })?;
+    logo.SetBrush(&painter.brush(&surface)?)?;
+    header.Children()?.InsertAtTop(&logo)?;
 
     // Hangs from the top, as in neosoft.
     const FLARE: f32 = 14.0;
@@ -2120,6 +2163,7 @@ fn open(
         root,
         pages,
         header,
+        ground,
         bead,
         tabs,
     };
@@ -2393,8 +2437,15 @@ fn fill(
             }
             Control::Themes => {
                 let current = chosen(&row.control, &value, &shown);
-                for (tile, preset) in place.options.iter().zip(&PRESETS) {
-                    build.tile(body, *tile, preset, &title(preset.name))?;
+                let picked = shown.settings.theme.picked();
+                let light = !theme.is_dark();
+                for (tile, palette) in place.options.iter().zip(PALETTES) {
+                    // As it would look now, and the one that's set in the variant that's picked.
+                    let own = Palette::of(&picked.preset).is_some_and(|own| own.id == palette.id);
+                    let side = picked.side(light).filter(|_| own);
+                    let preset = side.unwrap_or_else(|| palette.first(light));
+                    let preset = quartz_core::color::theme(preset).unwrap_or(&PRESETS[0]);
+                    build.tile(body, *tile, preset, palette)?;
                 }
                 Widget::Themes(Ring::new(build, body, current, place)?)
             }
@@ -2408,11 +2459,7 @@ fn fill(
             Control::Map => Widget::Map,
             Control::Hidden => build.hidden(body, place, shown, picked)?,
             Control::Key | Control::Text(_) => {
-                let look = match row.control {
-                    Control::Text(empty) => Some(KeyLook::of_text(row.path, empty, shown, None)),
-                    _ => KeyLook::of(row.path, shown, None),
-                };
-                let Some(look) = look else {
+                let Some(look) = KeyLook::of_row(row, shown, None, None) else {
                     // Only a mistake in the table, which a test finds.
                     widgets.push(Widget::Button);
                     continue;
@@ -2445,7 +2492,12 @@ fn fill(
                 write_key(build, place, &look, (&text, &caret, &line))?;
                 let cross = build.icon(
                     body,
-                    Icon::Close,
+                    // A colour goes back to what it was, and the rest to nothing.
+                    if row.path == "colour.hex" {
+                        Icon::Rewind
+                    } else {
+                        Icon::Close
+                    },
                     (
                         rect.end() - INSET - KEY_CLEAR + (KEY_CLEAR - 14.0) / 2.0,
                         middle - 7.0,
@@ -2595,6 +2647,7 @@ mod tests {
                     unfolded: false,
                     keys: Vec::new(),
                     settings,
+                    light: None,
                     places: tiling.places(&[]),
                     place: 0,
                     tiling,
@@ -2659,10 +2712,5 @@ mod tests {
         let held = look("keys.mute", Some(&held)).unwrap();
         assert_eq!(held.text, "Ctrl+…");
         assert!(held.line.unwrap().0.contains("Backspace"));
-    }
-
-    #[test]
-    fn theme_names_are_written_out() {
-        assert_eq!(title("catppuccin-latte"), "Catppuccin Latte");
     }
 }

@@ -131,9 +131,10 @@ fn event(kind: &str) -> Vec<u8> {
 
 fn serve(mut client: Client, stand: Arc<Mutex<Stand>>) {
     // Nothing is said while pictures are made.
-    let patient = Some(Duration::from_secs(60));
-    client.writer().set_read_timeout(patient).unwrap();
+    client.wait_for(Duration::from_secs(60));
+    let start = Instant::now();
     while let Some(asked) = client.hear() {
+        println!("{:.2} asked: {asked}", start.elapsed().as_secs_f64());
         let mut stand = stand.lock().unwrap();
         let (data, event) = match asked.as_str() {
             "query monitors" => (stand.answer(), None),
@@ -147,6 +148,7 @@ fn serve(mut client: Client, stand: Arc<Mutex<Stand>>) {
         let answer = json!({"messageType": "client_response", "clientMessage": asked, "error": null, "success": true, "data": data});
         client.send(&frame(&answer.to_string()));
     }
+    println!("{:.2} gone", start.elapsed().as_secs_f64());
 }
 
 #[test]
@@ -335,6 +337,7 @@ fn the_map_follows_the_windows_and_its_flyout_picks_a_layout() {
     let mut say = |bytes: Vec<u8>| {
         let _turn = stand.lock().unwrap();
         writer.write_all(&bytes).unwrap();
+        println!("said {} bytes", bytes.len());
     };
     // What was picked on the flyout is written a moment later, over anything that's set in between.
     let saved = || bar.until("it saved", |s| s["saved"] == true);

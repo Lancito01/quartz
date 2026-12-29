@@ -80,6 +80,7 @@ impl Do {
                 _ => "Done",
             },
             Self::Delete(_) => "Delete",
+            Self::SetColor(_) => &part.name,
             Self::Type(Which::Todo(_)) if part.name.chars().count() > FITS => &part.name,
             _ => return None,
         })

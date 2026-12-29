@@ -73,13 +73,11 @@ fn islands_of_every_material_move() {
         for material in [
             Material::Solid(tint),
             Material::Live {
-                level: (0.5, 0.0),
                 tint,
                 alpha: 0.5,
             },
             Material::Wallpaper {
                 brush: picture.clone(),
-                level: (0.6, 0.4),
                 tint,
                 alpha: 0.5,
             },

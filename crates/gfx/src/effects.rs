@@ -182,6 +182,27 @@ pub fn level(source: Source, (part, more): (f32, f32)) -> Result<Source> {
     )
 }
 
+/// Live glass, from the host's backdrop, without its tint.
+pub fn live(behind: Source) -> Result<Source> {
+    saturate(behind, 1.5)
+}
+
+/// With so much of a colour over it.
+pub fn tinted(source: Source, rgb: Rgb, alpha: f32) -> Result<Source> {
+    let part = 1.0 - alpha;
+    let [r, g, b] = rgb.channels().map(|channel| channel * alpha);
+    matrix(
+        source,
+        [
+            [part, 0.0, 0.0, 0.0],
+            [0.0, part, 0.0, 0.0],
+            [0.0, 0.0, part, 0.0],
+            [0.0, 0.0, 0.0, 0.0],
+            [r, g, b, 1.0],
+        ],
+    )
+}
+
 /// How sharply one goes over into the other. In between lies a grey that reads over nothing, so it has to be narrow.
 const STEEPNESS: f32 = 40.0;
 

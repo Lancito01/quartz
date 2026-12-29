@@ -2,6 +2,7 @@
 //! restart. Nothing here looks at the clock: whoever asks says what time it is.
 
 pub mod desk;
+pub mod own;
 pub mod pill;
 pub mod sheet;
 pub mod store;
@@ -9,6 +10,7 @@ pub mod time;
 pub mod todo;
 
 pub use desk::{Desk, Do, Which};
+pub use own::{Own, Repeat};
 pub use pill::{Key, Pill};
 pub use todo::Todo;
 
@@ -155,6 +157,7 @@ pub struct End {
 
 /// More than anyone needs, so that a key that's held down doesn't fill it.
 const MOST_TIMERS: usize = 20;
+const MOST_EVENTS: usize = 2000;
 /// Letters in the name of a timer.
 pub const NAME: usize = 60;
 /// What ended longer ago than this did so while nobody was looking, and starts nothing.
@@ -168,6 +171,7 @@ pub struct State {
     pub over: Option<(Phase, i64)>,
     pub total: Total,
     pub todos: Vec<Todo>,
+    pub events: Vec<Own>,
     /// The length of the last timer, for the next one.
     pub last: i64,
     /// Those that ended and were seen: gone once the panel closes.
@@ -181,7 +185,8 @@ impl State {
             .timers
             .iter()
             .map(|timer| timer.id)
-            .chain(self.todos.iter().map(|todo| todo.id));
+            .chain(self.todos.iter().map(|todo| todo.id))
+            .chain(self.events.iter().map(|event| event.id));
         let most = all.max().unwrap_or(0);
         (now.max(1) as u64).max(most.saturating_add(1))
     }
@@ -196,6 +201,29 @@ impl State {
 
     fn timer_mut(&mut self, id: u64) -> Option<&mut Timer> {
         self.timers.iter_mut().find(|timer| timer.id == id)
+    }
+
+    /// Keeps an event, in place of the one with its id. Without an id it gets one.
+    pub fn keep_event(&mut self, mut event: Own, now: i64) {
+        let room = self.events.len() < MOST_EVENTS;
+        match self.events.iter_mut().find(|one| one.id == event.id) {
+            Some(one) => *one = event,
+            None if room => {
+                event.id = self.fresh(now);
+                self.events.push(event);
+            }
+            None => {}
+        }
+    }
+
+    pub fn event(&self, id: u64) -> Option<&Own> {
+        self.events.iter().find(|one| one.id == id)
+    }
+
+    /// Takes one away, with all the times it repeats, and gives it.
+    pub fn delete_event(&mut self, id: u64) -> Option<Own> {
+        let at = self.events.iter().position(|one| one.id == id)?;
+        Some(self.events.remove(at))
     }
 
     /// Starts one, and says which. None if there are too many.

@@ -1526,7 +1526,7 @@ fn the_calendar_shows_the_events_of_a_file() {
             .map(|p| p["name"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    assert!(names(&bar.status(), "event").is_empty());
+    assert!(!names(&bar.status(), "on ").iter().any(|name| name.contains(" event")));
     // Chosen while it's open.
     bar.set("clock.calendars", file.to_str().unwrap());
     let status = bar.until("today's events", |s| names(s, "event ").len() == 3);
@@ -1538,7 +1538,8 @@ fn the_calendar_shows_the_events_of_a_file() {
     );
     assert!(today[2].contains("Volleyball"), "tomorrow's: {today:?}");
     // Today, and every Tuesday and Thursday from the 1st to January 10th.
-    assert_eq!(names(&status, "on ").len(), 13);
+    let busy = names(&status, "on ");
+    assert_eq!(busy.iter().filter(|name| name.contains("event")).count(), 13);
     for (case, skin, theme) in [
         ("neosoft-dark", "solid", "nord"),
         ("glass-light", "glass", "rose-pine-dawn"),
@@ -1573,7 +1574,81 @@ fn the_calendar_shows_the_events_of_a_file() {
     });
     bar.picture("no-file");
     bar.set("clock.calendars", "");
-    bar.until("only days", |s| names(s, "on ").is_empty());
+    bar.until("only days", |s| {
+        !names(s, "on ").iter().any(|name| name.contains(" event"))
+    });
+}
+
+/// An event is made for a day and a time, comes back every week, and all of those are changed and deleted as one.
+#[test]
+fn the_calendar_takes_events_of_ones_own() {
+    let _alone = alone();
+    let bar = bar(&[("QUARTZ_TODAY", "2026-12-28"), ("QUARTZ_PLAYING", SONG)]);
+    bar.set("clock.firstDay", "monday");
+    let flyout = open(&bar, "clock");
+    let window = handle(&flyout["handle"]);
+    let parts = |s: &Value, of: &str| {
+        let parts = s["flyout"]["parts"].as_array();
+        let parts = parts.into_iter().flatten();
+        parts
+            .filter(|p| p["id"].as_str().unwrap().starts_with(of))
+            .map(|p| p["name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let click = |name: &str| {
+        let status = bar.until(name, |s| {
+            let parts = s["flyout"]["parts"].as_array();
+            parts.is_some_and(|parts| parts.iter().any(|p| p["id"] == name))
+        });
+        let (x, y) = at(&status["flyout"], name);
+        click_at(window, x, y);
+    };
+    let typed = |text: &str| {
+        for unit in text.encode_utf16() {
+            post(window, WM_CHAR, unit.into(), (0, 0));
+        }
+    };
+    // What the days say they have, all of them together. Each has a dot.
+    let dots = |s: &Value| {
+        let days = parts(s, "on ").into_iter();
+        days.filter_map(|name| {
+            let count = name.split(" event").next()?.rsplit(", ").next()?;
+            count.parse::<usize>().ok().filter(|_| name.contains(" event"))
+        })
+        .sum::<usize>()
+    };
+    let make = |title: &str, time: &str, color: u8| {
+        click("add event");
+        click("event title");
+        typed(title);
+        click("event time");
+        typed(time);
+        click("event repeat 1");
+        click(&format!("event color {color}"));
+    };
+
+    make("Volleyball", "6pm", 4);
+    bar.until("the editor", |s| !parts(s, "event heading").is_empty());
+    bar.picture("editor");
+    click("event save");
+    // Every week from the 28th to January 10th: the 28th and the 4th.
+    bar.until("two dots", |s| dots(s) == 2);
+    for (title, color) in [("Lunch", 0), ("Gym", 1), ("Call", 5)] {
+        make(title, "9:30", color);
+        click("event save");
+        bar.until(title, |s| parts(s, "event ").iter().any(|n| n.ends_with(title)));
+    }
+    assert_eq!(dots(&bar.status()), 8);
+    bar.picture("dots");
+
+    // One of the times is all of them.
+    click("event 1 open");
+    bar.until("the editor again", |s| !parts(s, "event delete").is_empty());
+    click("event delete");
+    bar.until("both gone", |s| dots(s) == 6);
+    bar.picture("deleted");
+    click("event undo");
+    bar.until("back", |s| dots(s) == 8);
 }
 
 /// The clock and the music next to each other, apart and as one piece, on every kind of ground, with what opens from them.

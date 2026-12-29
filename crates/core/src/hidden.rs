@@ -71,7 +71,8 @@ impl Settings {
     pub fn show_of(&self, item: Item) -> Option<(&'static str, Show)> {
         let all = &self.sections;
         Some(match item {
-            Item::Clock | Item::Gear => return None,
+            Item::Clock => return None,
+            Item::Gear => ("sections.gear", all.gear),
             Item::Workspaces => ("sections.workspaces", all.workspaces),
             Item::Media => ("sections.media", all.media),
             Item::Volume => ("sections.volume", all.volume),
@@ -96,7 +97,7 @@ impl Settings {
     /// What brings a hidden one back.
     pub fn show_again(item: Item) -> Show {
         match item {
-            Item::Workspaces => Show::Always,
+            Item::Workspaces | Item::Gear => Show::Always,
             _ => Show::Auto,
         }
     }
@@ -251,7 +252,7 @@ mod tests {
     fn each_is_hidden_by_its_own_setting() {
         for item in Item::ALL.iter().filter(|item| !unfinished(**item)) {
             let Some((path, _)) = Settings::default().show_of(*item) else {
-                assert!([Item::Clock, Item::Gear].contains(item));
+                assert_eq!(*item, Item::Clock);
                 continue;
             };
             let text = Settings::edit("", path, false.into()).unwrap();

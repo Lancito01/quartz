@@ -3,6 +3,7 @@
 
 pub use crate::arrangement::Arrangement;
 use crate::arrangement::{Side, from_before, without_gone, written};
+use std::collections::BTreeMap;
 use crate::hidden::seen_sides;
 use crate::{
     color::theme,
@@ -11,7 +12,7 @@ use crate::{
     home::Home,
     keys::Bound,
     limits,
-    presets::Theme,
+    presets::{Palette, Picked, Theme},
     tiling::{Exception, Tiling, is_monitor},
 };
 use serde::{Deserialize, Serialize};
@@ -216,8 +217,8 @@ pub(crate) use group;
 
 group!(Glass {
     backdrop: Backdrop = Backdrop::Live,
-    /** How opaque the tint over the backdrop is. */
-    tint: f32 = 0.55
+    /** How opaque the tint over the backdrop is: what's behind shows through for all the rest. */
+    tint: f32 = 0.7
 });
 group!(Bar {
     direction: Edge = Edge::Bottom,
@@ -286,15 +287,19 @@ group!(
 );
 group!(ThemeSettings {
     preset: String = "tau".into(),
-    /// Each island takes one of these two by how light it is behind it.
+    /// Each island takes the dark or the light one of the palette by how light it is behind it.
     adaptive: bool = false,
     adaptive_by: AdaptiveBy = AdaptiveBy::Group,
-    light_backdrop_preset: String = "catppuccin-latte".into(),
-    dark_backdrop_preset: String = "catppuccin-mocha".into(),
+    /// What was last picked of the palette for each side. Empty is its first.
+    light_backdrop_preset: String = String::new(),
+    dark_backdrop_preset: String = String::new(),
     /** From how light on it counts as light, in percent. */
     adaptive_threshold: f32 = 50.0,
+    /// Dark when it's light behind, and light when it's dark.
+    adaptive_invert: bool = false,
     /// Colours on top of the preset, by neosoft's names.
-    colors: Colors = Colors::new(),
+    /** One's own colours, by the theme they were made on. */
+    colors: BTreeMap<String, Colors> = BTreeMap::new(),
     /// An installed font, or empty for Figtree.
     font_family: String = String::new(),
     font_size: f32 = 14.0,
@@ -362,6 +367,8 @@ group!(Sections {
     tray: Show = Show::Never,
     limits: Show = Show::Auto,
     power: Show = Show::Auto,
+    /// The button that opens the settings. Right-clicking the bar does that too.
+    gear: Show = Show::Always,
 });
 group!(Cpu {
     /** The percentage from which it's in its warning colour. */
@@ -479,6 +486,42 @@ const GONE: [&str; 5] = [
     "keys.openHome",
 ];
 
+/// Whether a change of this goes with others: they say together which themes show.
+fn virtually_theme(path: &str) -> bool {
+    path.starts_with("palette.") || ["theme.preset", "theme.adaptive"].contains(&path)
+}
+
+impl ThemeSettings {
+    /// The colours that were changed on the theme that's picked.
+    pub fn own(&self) -> &Colors {
+        static NONE: Colors = Colors::new();
+        self.colors.get(&self.preset).unwrap_or(&NONE)
+    }
+
+    pub fn picked(&self) -> Picked {
+        Picked {
+            preset: self.preset.clone(),
+            last: [
+                self.dark_backdrop_preset.clone(),
+                self.light_backdrop_preset.clone(),
+            ],
+        }
+    }
+
+    /// There used to be any two themes for the dark and the light, and `preset` did nothing then. They're of one palette now.
+    fn repair(&mut self) {
+        let of = |name: &str| Palette::of(name).map(|palette| palette.id);
+        let sides = [&self.dark_backdrop_preset, &self.light_backdrop_preset];
+        let given = sides.into_iter().find(|name| !name.is_empty());
+        if self.adaptive
+            && let Some(given) = given
+            && sides.iter().all(|name| of(name) != of(&self.preset))
+        {
+            self.preset = given.clone();
+        }
+    }
+}
+
 impl Settings {
     /// Settings from a file's text, with what was ignored and why.
     pub fn read(text: &str) -> (Self, Vec<String>) {
@@ -499,14 +542,18 @@ impl Settings {
         };
         let mut all = serde_json::to_value(Self::default()).expect("the defaults are plain data");
         let given = without_gone(given);
-        let (given, mut ignored) = from_before(&given).unwrap_or((given, Vec::new()));
+        let (mut given, mut ignored) = from_before(&given).unwrap_or((given, Vec::new()));
+        by_theme(&mut given);
         apply(&mut all, &given, &mut Vec::new(), &mut ignored);
         let mut settings: Self = serde_json::from_value(all).expect("each value was tried");
         // Only all parts together say how many groups there are.
         let problem = settings.arrangement.repair();
         ignored.extend(problem.map(|problem| format!("arrangement: {problem}")));
+        settings.theme.repair();
         // Nor whether colours point back at each other.
-        ignored.extend(colors::repair(&mut settings.theme.colors));
+        for own in settings.theme.colors.values_mut() {
+            ignored.extend(colors::repair(own));
+        }
         (settings, ignored)
     }
 
@@ -523,7 +570,58 @@ impl Settings {
             return Err(no_such());
         }
         if let Value::Object(given) = document {
-            document = Value::Object(without_gone(given));
+            let mut given = without_gone(given);
+            by_theme(&mut given);
+            document = Value::Object(given);
+        }
+        // A colour is one of the theme that's picked.
+        let own = path.strip_prefix("theme.colors.");
+        let own = own.filter(|name| !name.contains('.')).map(|name| {
+            let preset = Self::read(text).0.theme.preset;
+            (preset, name)
+        });
+        let full = own
+            .as_ref()
+            .map(|(preset, name)| format!("theme.colors.{preset}.{name}"));
+        let path = full.as_deref().unwrap_or(path);
+        if virtually_theme(path) {
+            let now = Self::read(text).0.theme;
+            let mut picked = now.picked();
+            if path != "theme.adaptive" {
+                let value = value.as_str().unwrap_or_default();
+                if path == "theme.preset" && Palette::of(value).is_none() {
+                    return Err(format!("{path}: no theme has that name"));
+                }
+                picked.change(path, value).ok_or_else(no_such)?;
+            }
+            let Value::Object(all) = &mut document else {
+                return Err(no_such());
+            };
+            let theme = all
+                .entry("theme")
+                .or_insert_with(|| Value::Object(Map::new()));
+            let Value::Object(theme) = theme else {
+                return Err(no_such());
+            };
+            if path == "theme.adaptive" {
+                if !value.is_boolean() {
+                    return Err(format!("{path}: it's either on or off"));
+                }
+                theme.insert("adaptive".into(), value);
+            }
+            let [dark, light] = picked.last;
+            for (key, name) in [
+                ("preset", picked.preset),
+                ("darkBackdropPreset", dark),
+                ("lightBackdropPreset", light),
+            ] {
+                if name.is_empty() {
+                    theme.remove(key);
+                } else {
+                    theme.insert(key.into(), Value::String(name));
+                }
+            }
+            return Ok(serde_json::to_string_pretty(&document).expect("it was JSON before") + "\n");
         }
         let arranging = path.split('.').next() == Some("arrangement");
         if arranging
@@ -533,10 +631,16 @@ impl Settings {
             document = Value::Object(now);
         }
         // A colour of one's own goes back to the preset's by leaving the file.
-        if value.is_null() && path.starts_with("theme.colors.") {
-            let colors = document.pointer_mut("/theme/colors");
-            if let Some(Value::Object(colors)) = colors {
-                colors.remove(&path["theme.colors.".len()..]);
+        if value.is_null()
+            && let Some((preset, name)) = &own
+        {
+            if let Some(Value::Object(colors)) = document.pointer_mut("/theme/colors")
+                && let Some(Value::Object(of)) = colors.get_mut(preset)
+            {
+                of.remove(*name);
+                if of.is_empty() {
+                    colors.remove(preset);
+                }
             }
             return Ok(serde_json::to_string_pretty(&document).expect("it was JSON before") + "\n");
         }
@@ -568,12 +672,13 @@ impl Settings {
         if font.chars().count() > 100 || font.chars().any(char::is_control) {
             return Some("that's no name of a font");
         }
-        let presets = [
-            &self.theme.preset,
+        let sides = [
             &self.theme.light_backdrop_preset,
             &self.theme.dark_backdrop_preset,
         ];
-        if presets.iter().any(|name| theme(name).is_none()) {
+        let unknown = |name: &String| theme(name).is_none();
+        if unknown(&self.theme.preset) || sides.iter().any(|name| !name.is_empty() && unknown(name))
+        {
             Some("no theme has that name")
         } else if let Err(problem) = limits::path(&self.limits.file) {
             Some(problem)
@@ -659,7 +764,10 @@ impl Settings {
     /// A preset with the owner's colours on it.
     fn theme_named(&self, name: &str) -> Theme {
         let preset = theme(name).expect("checked when it was read");
-        colors::apply(preset, &self.theme.colors)
+        match self.theme.colors.get(name) {
+            Some(own) => colors::apply(preset, own),
+            None => *preset,
+        }
     }
 
     /// The radius of the corners. Two of them fit in the height.
@@ -698,12 +806,45 @@ impl Settings {
 
     /// The theme of an island with something light or dark behind it, or nothing known yet.
     pub fn theme_over(&self, light: Option<bool>) -> Theme {
-        let name = match light.filter(|_| self.theme.adaptive) {
-            None => &self.theme.preset,
-            Some(true) => &self.theme.light_backdrop_preset,
-            Some(false) => &self.theme.dark_backdrop_preset,
-        };
-        self.theme_named(name)
+        let picked = self.theme.picked();
+        let side = light.filter(|_| self.adapts());
+        let side = side.map(|light| light != self.theme.adaptive_invert);
+        let name = side.and_then(|light| picked.side(light));
+        self.theme_named(name.unwrap_or(&self.theme.preset))
+    }
+
+    /// Whether it goes by what's behind the bar, which only a palette with both sides can.
+    pub fn adapts(&self) -> bool {
+        self.theme.adaptive && self.can_adapt()
+    }
+
+    pub fn can_adapt(&self) -> bool {
+        Palette::of(&self.theme.preset).is_some_and(Palette::has_both)
+    }
+}
+
+/// A file from before has its own colours without the themes they're of: they're those of the theme it has picked.
+fn by_theme(given: &mut Map<String, Value>) {
+    let Some(Value::Object(all)) = given.get_mut("theme") else {
+        return;
+    };
+    let picked = all.get("preset").and_then(Value::as_str);
+    let picked = picked.filter(|name| theme(name).is_some());
+    let picked = picked.map_or_else(|| ThemeSettings::default().preset, str::to_owned);
+    let Some(Value::Object(colors)) = all.get_mut("colors") else {
+        return;
+    };
+    let loose: Vec<String> = colors
+        .iter()
+        .filter(|(_, value)| !value.is_object())
+        .map(|(name, _)| name.clone())
+        .collect();
+    for name in loose {
+        let value = colors.remove(&name).unwrap_or_default();
+        let of = colors
+            .entry(picked.clone())
+            .or_insert_with(|| Value::Object(Map::new()));
+        of[name.as_str()] = value;
     }
 }
 
@@ -735,16 +876,24 @@ fn apply(
             // `$window` marks a file that was exported.
             _ if key == "$schema" || key == "$window" => {}
             _ if GONE.contains(&name.as_str()) => {}
-            _ if path[..path.len() - 1] == ["theme", "colors"] => {
-                let problem = match value.as_str() {
-                    Some(text) => colors::problem(key, text),
-                    None => Some("it has to be a text".into()),
-                };
-                match problem {
-                    Some(problem) => ignored.push(format!("{name}: {problem}")),
-                    None => all["theme"]["colors"][key.as_str()] = value.clone(),
+            _ if path[..path.len() - 1] == ["theme", "colors"] => match value.as_object() {
+                Some(own) if theme(key).is_some() => {
+                    for (colour, value) in own {
+                        let problem = match value.as_str() {
+                            Some(text) => colors::problem(colour, text),
+                            None => Some("it has to be a text".into()),
+                        };
+                        match problem {
+                            Some(problem) => ignored.push(format!("{name}.{colour}: {problem}")),
+                            None => {
+                                all["theme"]["colors"][key.as_str()][colour.as_str()] =
+                                    value.clone();
+                            }
+                        }
+                    }
                 }
-            }
+                _ => ignored.push(format!("{name}: no theme has that name")),
+            },
             _ if open => match own {
                 Some(_) if path[1] == "monitors" && !is_monitor(key) => ignored.push(format!(
                     "{name}: monitors are called `vertical`, `ultrawide` or by their number"
@@ -861,11 +1010,56 @@ mod tests {
         assert_eq!(names("{}"), ["tau"; 3]);
         assert_eq!(
             names(r#"{"theme":{"adaptive":true,"darkBackdropPreset":"nord"}}"#),
-            ["tau", "catppuccin-latte", "nord"]
+            ["nord", "nord-light", "nord"]
+        );
+        assert_eq!(
+            names(r#"{"theme":{"adaptive":true}}"#),
+            ["tau", "tau-light", "tau"]
+        );
+        // Any two could be together once. The dark one counts.
+        assert_eq!(
+            names(
+                r#"{"theme":{"adaptive":true,"preset":"tau","darkBackdropPreset":"catppuccin-frappe","lightBackdropPreset":"rose-pine-dawn"}}"#
+            ),
+            ["catppuccin-frappe", "catppuccin-latte", "catppuccin-frappe"]
+        );
+        // One without a light side stays as it is.
+        assert_eq!(
+            names(r#"{"theme":{"adaptive":true,"preset":"monokai"}}"#),
+            ["monokai"; 3]
         );
         let (settings, ignored) =
             Settings::read(r#"{"theme":{"lightBackdropPreset":"nope","adaptiveThreshold":101}}"#);
         assert_eq!((settings, ignored.len()), (Settings::default(), 2));
+    }
+
+    #[test]
+    fn a_file_from_before_goes_on_with_what_it_showed() {
+        let before = r#"{"theme":{"adaptive":true,"preset":"tau","darkBackdropPreset":"catppuccin-mocha","lightBackdropPreset":"catppuccin-latte"}}"#;
+        let edit = |text: &str, path, value| Settings::edit(text, path, value).unwrap();
+        let theme = |text: &str| Settings::read(text).0.theme;
+        let off = theme(&edit(before, "theme.adaptive", json!(false)));
+        assert_eq!(
+            (off.preset.as_str(), off.adaptive),
+            ("catppuccin-mocha", false)
+        );
+        let nord = theme(&edit(before, "palette.family", json!("nord")));
+        assert_eq!((nord.preset.as_str(), nord.adaptive), ("nord", true));
+        assert!(nord.dark_backdrop_preset.is_empty() && nord.light_backdrop_preset.is_empty());
+        let light = edit(before, "palette.dark", json!("catppuccin-frappe"));
+        let light = theme(&edit(&light, "palette.side", json!("light")));
+        assert_eq!(light.preset, "catppuccin-latte");
+        assert_eq!(light.dark_backdrop_preset, "catppuccin-frappe");
+        for (path, value) in [
+            ("theme.preset", "x"),
+            ("palette.dark", "nord"),
+            ("palette.x", ""),
+        ] {
+            assert!(
+                Settings::edit(before, path, json!(value)).is_err(),
+                "{path}"
+            );
+        }
     }
 
     #[test]
@@ -890,7 +1084,7 @@ mod tests {
             (settings.theme.preset.as_str(), settings.theme.font_size),
             ("tau", 16.0)
         );
-        assert_eq!((settings.skin, settings.glass.tint), (Skin::Glass, 0.55));
+        assert_eq!((settings.skin, settings.glass.tint), (Skin::Glass, 0.7));
     }
 
     #[test]
@@ -984,5 +1178,16 @@ mod tests {
             );
         }
         assert!(Settings::edit("{", "skin", json!("glass")).is_err());
+    }
+
+    #[test]
+    fn invert_behavior_takes_the_other_side() {
+        let with = |invert| {
+            let text = format!(r#"{{"theme":{{"preset":"nord","adaptive":true,"adaptiveInvert":{invert}}}}}"#);
+            let settings = Settings::read(&text).0;
+            [false, true].map(|light| settings.theme_over(Some(light)).name)
+        };
+        assert_eq!(with(false), ["nord", "nord-light"]);
+        assert_eq!(with(true), ["nord-light", "nord"]);
     }
 }

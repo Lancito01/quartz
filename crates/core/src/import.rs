@@ -4,6 +4,7 @@ use crate::hidden::{TRAY_READY, unfinished_setting};
 use crate::{
     colors,
     form::{self, Control, PAGES, Row},
+    presets,
     settings::{Item, Settings},
 };
 use serde_json::{Map, Value, json};
@@ -468,10 +469,17 @@ fn neosofts(
     };
 
     let mut arrangement = [None, None, None];
+    let mut own = Vec::new();
     let (mut placement, mut position) = (None, None);
     let known_here = |(path, _): &&(String, Value)| !unfinished_setting(path);
+    // It has any two themes for something dark and light behind it, and doesn't use the one for always then.
+    let pair = value("theme.adaptive") == Some(&json!(true))
+        && value("theme.darkBackdropPreset").is_some_and(Value::is_string);
     for (path, value) in all.iter().filter(known_here) {
         let path = path.as_str();
+        if pair && path == "theme.preset" {
+            continue;
+        }
         if SAME.contains(&path) {
             let value = value.clone();
             if ["tiling.workspaces", "tiling.monitors"].contains(&path)
@@ -530,10 +538,17 @@ fn neosofts(
             },
             "theme.colors" => {
                 let empty = Map::new();
-                for (name, colour) in value.as_object().unwrap_or(&empty) {
+                let given = value.as_object().unwrap_or(&empty);
+                // Ours say which theme each is of.
+                if !given.is_empty() && given.values().all(Value::is_object) {
+                    set(&mut plan, path, path, value.clone());
+                    continue;
+                }
+                for (name, colour) in given {
                     let from = format!("theme.colors.{name}");
                     match colors::named(name) {
-                        Some(one) => set(&mut plan, &from, one.path, colour.clone()),
+                        // Once the theme they're for is picked.
+                        Some(one) => own.push((from, one.path, colour.clone())),
                         None => plan
                             .left_out
                             .push(format!("{from}: there's no such colour here")),
@@ -612,6 +627,10 @@ fn neosofts(
             "clickThroughByDefault" => set(&mut plan, path, "bar.clickThrough", value.clone()),
             _ => plan.left_out.extend(nothing(path, value)),
         }
+    }
+
+    for (from, path, colour) in own {
+        set(&mut plan, &from, path, colour);
     }
 
     if arrangement.iter().any(Option::is_some) || placement.is_some() || position.is_some() {
@@ -723,6 +742,9 @@ fn label(path: &str) -> String {
     match path {
         "tray.pinned" => return "Pinned icons".into(),
         "tray.order" => return "Order of the icons".into(),
+        "theme.preset" => return label(presets::FAMILY),
+        "theme.darkBackdropPreset" => return label(presets::DARK),
+        "theme.lightBackdropPreset" => return label(presets::LIGHT),
         _ => {}
     }
     match row_of(path) {

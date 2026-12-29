@@ -1,4 +1,4 @@
-//! The owner's own colours on top of a preset, by neosoft's names. A value is a colour, or points at another colour of the
+//! The owner's own colours on top of a preset, kept for each preset, by neosoft's names. A value is a colour, or points at another colour of the
 //! theme or of a palette, as `var(--accent)` or just `accent`.
 
 use crate::{color::Rgb, palettes::PALETTES, presets::Theme};

@@ -4,6 +4,7 @@
 use crate::{
     events::Entry,
     flyout::{Act, Ink, Look, Part, Plate, Role, Sheet, Sign},
+    home::{Desk, Do, Repeat, State, Which, desk::Draft, own},
     lay::{self, Column, NEAR, PAD, SMALL, aligned, part, text},
     panel::Rect,
     settings::FirstDay,
@@ -130,6 +131,8 @@ pub struct Agenda<'a> {
     /// Whether the calendars were read by now.
     pub known: bool,
     pub trouble: Option<&'a str>,
+    /// What's in the editor for one's own events. Without it they can only be looked at.
+    pub own: Option<(&'a Desk, &'a State)>,
 }
 
 /// The first and the last year it goes to, which Windows can still name the days around.
@@ -196,10 +199,19 @@ impl Calendar {
         let month = month_of(shown);
         let mut column = Column::new(style.rem);
         head(&mut column, month, today, shown != count(today), words);
-        let picked = agenda.map(|agenda| (agenda, self.day(today, &agenda)));
+        let draft = agenda
+            .and_then(|agenda| agenda.own)
+            .and_then(|(desk, state)| Some((desk, state, desk.draft.as_ref()?)));
+        let picked = agenda.map(|agenda| {
+            // While one is in the editor, its day is the one that's marked.
+            let day = draft.map(|(.., draft)| Day::from_number(draft.day));
+            (agenda, day.unwrap_or_else(|| self.day(today, &agenda)))
+        });
         grid(&mut column, style, month, today, words, picked);
-        if let Some((agenda, day)) = picked {
-            list(&mut column, day, today, words, &agenda);
+        match (draft, picked) {
+            (Some((desk, state, draft)), _) => editor(&mut column, words, desk, state, draft),
+            (None, Some((agenda, day))) => list(&mut column, day, today, words, &agenda),
+            _ => {}
         }
         let mut sheet = column.end();
         sheet.turned = shown;
@@ -290,7 +302,7 @@ fn grid(
     picked: Option<(Agenda, Day)>,
 ) {
     let rem = column.rem;
-    let (around, header, row, disc) = (0.4 * rem, 1.9 * rem, 2.5 * rem, 2.3 * rem);
+    let (around, header, row, disc) = (0.4 * rem, 1.9 * rem, 2.9 * rem, 2.3 * rem);
     let tile = column.tile(2.0 * around + header + 6.0 * row, NEAR);
     column.put(part("month", tile, Look::Tile { lit: false }));
     let first_day = first_of_week(style.first_day, words);
@@ -335,7 +347,7 @@ fn grid(
         for at in 0..7 {
             let day = first.plus(at);
             let x = left + at as f32 * wide + (wide - disc) / 2.0;
-            let rect = Rect::new(x, y + (row - disc) / 2.0, disc, disc);
+            let rect = Rect::new(x, y + 0.05 * rem, disc, disc);
             let number = day.day.to_string();
             let mut name = words.date(day);
             let look = if day == today {
@@ -356,48 +368,69 @@ fn grid(
                 column.put(named(format!("day {at}"), name, rect, look));
                 continue;
             };
-            let on = agenda
+            let on: Vec<u8> = agenda
                 .entries
                 .iter()
                 .filter(|entry| entry.is_on(day))
-                .count();
+                .map(|entry| entry.color)
+                .collect();
             if day == picked && day != today {
                 column.put(part("picked", rect, Look::Tile { lit: true }));
             }
             column.put(named(format!("day {at}"), name.clone(), rect, look));
-            if on > 0 && day != today {
-                let dot = 0.32 * rem;
-                let (x, y) = (rect.x + (disc - dot) / 2.0, rect.y + 1.84 * rem);
-                let rect = Rect::new(x, y, dot, dot);
-                column.put(part(&format!("dot {at}"), rect, Look::Strip));
+            dots(column, at, (x + disc / 2.0, y + 2.45 * rem), wide, &on);
+            let name = match on.len() {
+                0 => name,
+                1 => format!("{name}, 1 event"),
+                count => format!("{name}, {count} events"),
+            };
+            let role = Role::Choice(day == picked);
+            let act = Act::Day(day.number());
+            let whole = Rect::new(rect.x, rect.y, disc, row - 0.1 * rem);
+            let mut press = lay::press(&format!("on {at}"), whole, whole, rem, name, role, act);
+            if let Look::Press { radius, .. } = &mut press.look {
+                *radius = disc / 2.0;
             }
-            // Only those there's something to see of, or Tab would take 42 steps.
-            if on > 0 || day == today {
-                let name = match on {
-                    0 => name,
-                    1 => format!("{name}, 1 event"),
-                    _ => format!("{name}, {on} events"),
-                };
-                let role = Role::Choice(day == picked);
-                let act = Act::Day(day.number());
-                let mut press = lay::press(&format!("on {at}"), rect, rect, rem, name, role, act);
-                if let Look::Press { radius, .. } = &mut press.look {
-                    *radius = disc / 2.0;
-                }
-                column.put(press);
-            }
+            column.put(press);
         }
     }
 }
 
-/// How many events of a day there's room for.
-const EVENTS: usize = 6;
+/// A dot for each event, around `middle`, as many as there's room for in this width. If they aren't all, a `+` says so.
+fn dots(column: &mut Column, day: i64, (middle, y): (f32, f32), wide: f32, on: &[u8]) {
+    let rem = column.rem;
+    let (size, gap) = (0.34 * rem, 0.14 * rem);
+    let fits = ((wide - 0.4 * rem + gap) / (size + gap)).floor().clamp(1.0, 6.0) as usize;
+    let more = on.len() > fits;
+    let shown = if more { fits - 1 } else { on.len() };
+    let places = shown + usize::from(more);
+    let mut x = middle - (places as f32 * (size + gap) - gap) / 2.0;
+    for (at, color) in on.iter().take(shown).enumerate() {
+        let look = Look::Dot {
+            color: *color,
+            chosen: false,
+        };
+        let rect = Rect::new(x, y, size, size);
+        column.put(part(&format!("dot {day} {at}"), rect, look));
+        x += size + gap;
+    }
+    if more {
+        let rect = Rect::new(x - size / 2.0, y - size, 2.0 * size, 3.0 * size);
+        let look = aligned(text("+", SMALL * rem, Ink::Quiet), true, 0.5);
+        column.put(part(&format!("more {day}"), rect, look));
+    }
+}
 
-/// A line of the list: when, what, and in which colour. A heading is only what.
+/// How many events of a day there's room for.
+const EVENTS: usize = 12;
+
+/// A line of the list: when and what. A heading is only what.
 enum Line {
     Heading(String),
-    Event(String, String),
+    Event(String, Entry),
     Said(String, Ink),
+    /// One of one's own that was just deleted.
+    Deleted(String),
 }
 
 /// What's on that day.
@@ -419,7 +452,7 @@ fn day_lines(day: Day, words: &impl Words, agenda: &Agenda) -> Vec<Line> {
             (_, true, _) => time(entry.start),
             (_, false, true) => format!("To {}", time(entry.end)),
         };
-        Line::Event(when, entry.title.clone())
+        Line::Event(when, (*entry).clone())
     };
     let mut lines: Vec<_> = all.iter().take(shown).map(say).collect();
     if all.len() > shown {
@@ -457,16 +490,47 @@ fn list(column: &mut Column, day: Day, today: Day, words: &impl Words, agenda: &
     if let Some(trouble) = agenda.trouble {
         lines.push(Line::Said(trouble.into(), Ink::Alert));
     }
+    let gone = agenda.own.and_then(|(desk, _)| desk.gone.as_ref());
+    if let Some(gone) = gone {
+        lines.push(Line::Deleted(format!("Deleted: {}", gone.title)));
+    }
     const ROW: f32 = 1.6;
     let tile = column.tile((ROW * lines.len() as f32 + 1.0) * rem, NEAR);
     column.put(part("events", tile, Look::Tile { lit: false }));
     let (x, wide) = (tile.x + PAD * rem, tile.width - 2.0 * PAD * rem);
     let (mut events, mut headings) = (0, 0);
+    // At the right of a line, as high as most of it.
+    let button = |column: &mut Column, id: &str, line: Rect, width: f32, say: [&str; 2], does: Do| {
+        let [label, name] = say;
+        let rect = Rect::new(line.end() - width, line.y, width, 1.5 * rem);
+        let look = Look::Button {
+            sign: Some(if does == Do::UndoEvent {
+                Sign::Restart
+            } else {
+                Sign::Add
+            }),
+            label: label.into(),
+            lit: Some(Ink::Accent),
+        };
+        column.put(Part {
+            name: name.into(),
+            role: Role::Button,
+            act: Some(Act::Home(does)),
+            ..part(id, rect, look)
+        });
+    };
     for (at, line) in lines.into_iter().enumerate() {
-        let rect = Rect::new(x, tile.y + (0.5 + ROW * at as f32) * rem, wide, ROW * rem);
+        let mut rect = Rect::new(x, tile.y + (0.5 + ROW * at as f32) * rem, wide, ROW * rem);
         let (id, name, rect, look) = match line {
             Line::Heading(title) => {
                 headings += 1;
+                // Events are added to the day at the top.
+                if headings == 1 && agenda.own.is_some() {
+                    let width = 5.6 * rem;
+                    let add = ["Event", "Add an event"];
+                    button(column, "add event", rect, width, add, Do::NewEvent(day.number()));
+                    rect.width -= width + 0.3 * rem;
+                }
                 let look = lay::bold(&title, SMALL * rem, Ink::Quiet);
                 (format!("events of {headings}"), title, rect, look)
             }
@@ -475,20 +539,44 @@ fn list(column: &mut Column, day: Day, today: Day, words: &impl Words, agenda: &
                 let look = text(&said, SMALL * rem, ink);
                 (format!("event {events}"), said, rect, look)
             }
-            Line::Event(when, title) => {
+            Line::Deleted(said) => {
+                let width = 5.2 * rem;
+                let undo = ["Undo", "Undo deleting the event"];
+                button(column, "event undo", rect, width, undo, Do::UndoEvent);
+                rect.width -= width + 0.3 * rem;
+                let look = text(&said, SMALL * rem, Ink::Quiet);
+                ("event deleted".into(), said, rect, look)
+            }
+            Line::Event(when, entry) => {
                 events += 1;
-                let left = 5.4 * rem;
-                let place = Rect::new(x, rect.y, left - 0.4 * rem, rect.height);
-                let look = text(&when, SMALL * rem, Ink::Accent);
-                column.put(part(&format!("event {events} time"), place, look));
+                let id = format!("event {events}");
+                let name = format!("{when} {}", entry.title);
+                let size = 0.5 * rem;
+                let dot = Rect::new(x, rect.y + (rect.height - size) / 2.0, size, size);
+                let look = Look::Dot {
+                    color: entry.color,
+                    chosen: false,
+                };
+                column.put(part(&format!("{id} dot"), dot, look));
+                let (before, left) = (size + 0.45 * rem, 6.2 * rem);
+                let place = Rect::new(x + before, rect.y, left - before - 0.3 * rem, rect.height);
+                let look = text(&when, SMALL * rem, Ink::Quiet);
+                column.put(part(&format!("{id} time"), place, look));
+                if entry.own != 0 && agenda.own.is_some() {
+                    let whole = Rect::new(x - 0.3 * rem, rect.y, wide + 0.6 * rem, rect.height);
+                    let edit = format!("Edit {name}");
+                    let act = Act::Home(Do::OpenEvent(entry.own));
+                    let open = format!("{id} open");
+                    let mut press =
+                        lay::press(&open, whole, whole, rem, edit, Role::Button, act);
+                    if let Look::Press { radius, .. } = &mut press.look {
+                        *radius = 0.6 * rem;
+                    }
+                    column.put(press);
+                }
                 let rect = Rect::new(x + left, rect.y, wide - left, rect.height);
-                let look = text(&title, SMALL * rem, Ink::Text);
-                (
-                    format!("event {events}"),
-                    format!("{when} {title}"),
-                    rect,
-                    look,
-                )
+                let look = text(&entry.title, SMALL * rem, Ink::Text);
+                (id, name, rect, look)
             }
         };
         column.put(Part {
@@ -497,6 +585,140 @@ fn list(column: &mut Column, day: Day, today: Day, words: &impl Words, agenda: &
             ..part(&id, rect, look)
         });
     }
+}
+
+/// Where an event is made or changed, in the place of the list.
+fn editor(
+    column: &mut Column,
+    words: &impl Words,
+    desk: &Desk,
+    state: &State,
+    draft: &Draft,
+) {
+    let rem = column.rem;
+    let (field, chip, swatch, button) = (2.3 * rem, 1.9 * rem, 1.7 * rem, 2.0 * rem);
+    let (pad, apart) = (PAD * rem, 0.6 * rem);
+    let high = 2.0 * pad + 1.5 * rem + field * 2.0 + chip + swatch + button + 4.0 * apart;
+    let tile = column.tile(high, NEAR);
+    column.put(part("events", tile, Look::Tile { lit: false }));
+    let (x, wide) = (tile.x + pad, tile.width - 2.0 * pad);
+    let mut y = tile.y + pad;
+    let new = draft.id == 0;
+    let said = format!(
+        "{} on {}",
+        if new { "New event" } else { "Event" },
+        words.date(Day::from_number(draft.day))
+    );
+    column.put(Part {
+        name: said.clone(),
+        role: Role::Text,
+        ..part(
+            "event heading",
+            Rect::new(x, y, wide, 1.3 * rem),
+            lay::bold(&said, SMALL * rem, Ink::Quiet),
+        )
+    });
+    y += 1.5 * rem;
+    let line = |column: &mut Column, id: &str, rect, which, name: &str, hint: &str, wrong| {
+        let text = desk.text(which, state);
+        column.put(Part {
+            name: name.into(),
+            role: Role::Edit(text.clone()),
+            act: Some(Act::Home(Do::Type(which))),
+            ..part(
+                id,
+                rect,
+                Look::Field {
+                    text,
+                    hint: hint.into(),
+                    size: rem,
+                    caret: desk.caret(which),
+                    wrong,
+                },
+            )
+        });
+    };
+    let rect = Rect::new(x, y, wide, field);
+    let which = Which::EventTitle;
+    line(column, "event title", rect, which, "Title", "Title", false);
+    y += field + apart;
+    let time = Rect::new(x, y, 7.0 * rem, field);
+    let which = Which::EventTime;
+    let name = "Time, empty for all day";
+    line(column, "event time", time, which, name, "All day", draft.wrong);
+    let (said, ink) = if draft.wrong {
+        ("Like 9:30 or 2 pm", Ink::Alert)
+    } else {
+        ("Empty for all day", Ink::Quiet)
+    };
+    let beside = Rect::new(time.end() + apart, y, wide - time.width - apart, field);
+    column.put(Part {
+        name: said.into(),
+        role: Role::Text,
+        ..part("event time said", beside, text(said, SMALL * rem, ink))
+    });
+    y += field + apart;
+    let gap = 0.35 * rem;
+    let width = (wide - 3.0 * gap) / 4.0;
+    for (at, repeat) in Repeat::ALL.into_iter().enumerate() {
+        let chosen = draft.repeat == repeat;
+        let look = Look::Button {
+            sign: None,
+            label: repeat.name().into(),
+            lit: chosen.then_some(Ink::Accent),
+        };
+        let rect = Rect::new(x + at as f32 * (width + gap), y, width, chip);
+        column.put(Part {
+            name: repeat.name().into(),
+            role: Role::Choice(chosen),
+            act: Some(Act::Home(Do::SetRepeat(repeat))),
+            ..part(&format!("event repeat {at}"), rect, look)
+        });
+    }
+    y += chip + apart;
+    let between = (wide - 8.0 * swatch) / 7.0;
+    for (at, name) in (0u8..).zip(own::COLORS) {
+        let chosen = draft.color == at;
+        let look = Look::Dot { color: at, chosen };
+        let left = x + f32::from(at) * (swatch + between);
+        column.put(Part {
+            name: name.into(),
+            role: Role::Choice(chosen),
+            act: Some(Act::Home(Do::SetColor(at))),
+            ..part(
+                &format!("event color {at}"),
+                Rect::new(left, y, swatch, swatch),
+                look,
+            )
+        });
+    }
+    y += swatch + apart;
+    let width = 5.4 * rem;
+    let end = x + wide;
+    let mut put = |id: &str, left: f32, label: &str, name: &str, does, lit| {
+        let look = Look::Button {
+            sign: None,
+            label: label.into(),
+            lit,
+        };
+        column.put(Part {
+            name: name.into(),
+            role: Role::Button,
+            act: Some(Act::Home(does)),
+            ..part(id, Rect::new(left, y, width, button), look)
+        });
+    };
+    if !new {
+        let name = match draft.repeat {
+            Repeat::Never => "Delete the event",
+            _ => "Delete every time of the event",
+        };
+        put("event delete", x, "Delete", name, Do::DeleteEvent, Some(Ink::Alert));
+    }
+    let cancel = end - 2.0 * width - gap;
+    put("event cancel", cancel, "Cancel", "Cancel", Do::CancelEvent, None);
+    let accent = Some(Ink::Accent);
+    put("event save", end - width, "Save", "Save the event", Do::SaveEvent, accent);
 }
 
 /// What a key does here, by the number Windows has for it, whatever has the focus: the arrows to the sides and the page keys
@@ -716,6 +938,8 @@ mod tests {
             end,
             whole_day,
             title: title.into(),
+            color: 0,
+            own: 0,
         };
         let mut entries = vec![
             entry(at(2, 0), at(3, 0), true, "Holiday"),
@@ -728,6 +952,7 @@ mod tests {
                 entries,
                 known: true,
                 trouble,
+                own: None,
             };
             calendar.sheet(STYLE, today, &Plain(0), Some(agenda))
         };
@@ -738,6 +963,7 @@ mod tests {
         };
         // Without calendars there's nothing of it.
         let plain = calendar.sheet(STYLE, today, &Plain(0), None);
+        let dotted = "28 0 30 0 30 1 31 0";
         assert!(
             !plain
                 .parts
@@ -762,10 +988,9 @@ mod tests {
             let ids = sheet.parts.iter().filter_map(|p| p.id.strip_prefix(of));
             ids.map(str::to_owned).collect::<Vec<_>>().join(" ")
         };
-        assert_eq!(
-            (ids(&sheet, "on "), ids(&sheet, "dot ")),
-            ("28 30 31".into(), "30 31".into())
-        );
+        // Every day can be pressed, and today's has room for its dot too.
+        assert_eq!(ids(&sheet, "on ").split(' ').count(), 42);
+        assert_eq!(ids(&sheet, "dot "), dotted);
         let press = sheet.find("on 30").unwrap();
         assert_eq!(press.name, "2026-12-30, 2 events");
         assert_eq!(press.act, Some(Act::Day(today.number() + 2)));
@@ -798,7 +1023,7 @@ mod tests {
             "2027-02-01|Nothing on this day"
         );
         calendar.back();
-        entries.extend((0..9).map(|n| entry(at(0, 700 + n), at(0, 800), false, "More")));
+        entries.extend((0..15).map(|n| entry(at(0, 700 + n), at(0, 800), false, "More")));
         assert!(listed(&show(&calendar, &entries, None)).ends_with("|and 5 more"));
         let days = calendar.days(FirstDay::Monday, today, &Plain(0));
         assert_eq!(days, [Day::new(2026, 11, 30), Day::new(2027, 1, 10)]);

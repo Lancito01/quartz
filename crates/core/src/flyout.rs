@@ -3,7 +3,7 @@
 //! reading them out all work the same for every flyout.
 
 use crate::{
-    color::{Rgb, through_glass},
+    color::Rgb,
     home,
     panel::Rect,
     power::Action,
@@ -102,12 +102,8 @@ pub fn grounds(theme: &Theme, tint: Option<f32>) -> Vec<Rgb> {
     let Some(tint) = tint else {
         return vec![theme.bg, theme.surface()];
     };
-    let (part, more) = through_glass(theme, tint);
-    let behind = |level: f32| {
-        let grey = ((level * part + more) * 255.0).round() as u32;
-        theme.bg.mix(Rgb(grey * 0x010101), 1.0 - tint)
-    };
-    let bare = [behind(0.0), behind(1.0), theme.surface()];
+    let behind = |rgb| theme.bg.mix(Rgb(rgb), 1.0 - tint);
+    let bare = [behind(0), behind(0xffffff), theme.surface()];
     let wells = bare.map(|ground| ground.mix(theme.text, WELL));
     [bare, wells].concat()
 }
@@ -237,6 +233,11 @@ pub enum Look {
     },
     /// A line that marks one of several.
     Strip,
+    /// A disc in the colour of an event, with a ring around it if it's the one that's `chosen`.
+    Dot {
+        color: u8,
+        chosen: bool,
+    },
     /// A word on a disc of the accent, in the middle of it: today.
     Mark {
         text: String,

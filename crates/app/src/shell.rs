@@ -21,7 +21,7 @@ use crate::{
     files::Files,
     flyout::{self, Flyout},
     front::{self, Waiting},
-    keys::{self, Hotkeys, label},
+    keys::{self, Hotkeys},
     logo::{self, Logo},
     panel::{self, Ask, Input, Panel, Shown},
     screens::{self, Screen},
@@ -49,7 +49,6 @@ use quartz_core::{
     },
     sound::{Device, Sound},
     space::depth,
-    tips,
     tray::wire::Click,
     weather::{Whereabouts, temperature},
 };
@@ -805,8 +804,6 @@ struct App {
     /// What's said beside the bar of a monitor, and whether it goes by itself instead of with the pointer.
     tip: Option<(String, Tip)>,
     announcing: bool,
-    /// Clicks have just begun to go through, which has to be said.
-    announce: bool,
     hotkeys: Hotkeys,
     /// The game that waits for the pointer to leave the bar this window is of, and one that can't.
     waiting: Option<(HWND, Waiting)>,
@@ -995,7 +992,6 @@ pub fn run() -> Result<()> {
         hidden: false,
         tip: None,
         announcing: false,
-        announce: false,
         hotkeys: Hotkeys::new(window),
         waiting: None,
         impatient: None,
@@ -1005,7 +1001,6 @@ pub fn run() -> Result<()> {
     };
     app.take_font();
     app.state.through = app.settings.bar.click_through;
-    app.announce = app.state.through;
     app.set_clock();
     app.read_layout();
     app.arrange()?;
@@ -1228,7 +1223,7 @@ impl App {
                     }
                 }
                 Event::Shades(shades) => {
-                    let adaptive = self.settings.theme.adaptive;
+                    let adaptive = self.settings.adapts();
                     for strip in self.strips.iter_mut().filter(|_| adaptive) {
                         let mut here = Vec::new();
                         for shade in &shades {
@@ -1598,7 +1593,6 @@ impl App {
         if changed {
             self.state.through = through;
             (self.tip, self.announcing) = (None, false);
-            self.announce = through;
         }
         let feel = through && !self.hidden && self.settings.bar.hover_fade != HoverFade::Off;
         for strip in &mut self.strips {
@@ -1662,27 +1656,6 @@ impl App {
         self.show_flyouts()?;
         self.tell_ends();
 
-        if !self.hidden && std::mem::take(&mut self.announce) {
-            let strip = self.near_pointer().and_then(|at| self.strips.get(at));
-            if let Some(strip) = strip {
-                let places = strip.bar.places();
-                // At its sign, or where there's none, at the first group.
-                let sign = places.beside.through.zip(places.item(Item::Workspaces));
-                let at = match sign {
-                    Some((span, placed)) => places.islands[placed.island]
-                        .map(|island| island.x + placed.span.x + span.x + span.width / 2.0),
-                    None => {
-                        let first = places.islands.iter().flatten().next();
-                        first.map(|island| island.x + island.width / 2.0)
-                    }
-                };
-                let text = tips::way_out(&self.settings.keys, label);
-                let tip = strip.bar.tip(TIP, text, at.unwrap_or_default())?;
-                self.tip = Some((strip.screen.name.clone(), tip));
-                self.announcing = true;
-                unsafe { SetTimer(Some(self.window), SAID, SAID_FOR, None) };
-            }
-        }
         // What a click does can change under the pointer, by that very click.
         if self.tip.is_some() && !self.announcing {
             self.show_tip()?;
@@ -1743,7 +1716,7 @@ impl App {
 
     /// With the adaptive theme, has what's behind the islands watched, wherever they are now.
     fn look_behind(&mut self) {
-        if !self.settings.theme.adaptive || self.hidden {
+        if !self.settings.adapts() || self.hidden {
             self.behind = None;
             return;
         }
@@ -2065,7 +2038,7 @@ impl App {
             Action::ImportCancel => self.importing = None,
             Action::Update => self.get_update(),
             // The window turns this into a setting.
-            Action::ResetColor => {}
+            Action::ResetTheme => {}
             Action::Undo => {
                 if let Some(text) = self.undo.pop() {
                     self.replace(text, false);
@@ -2170,6 +2143,9 @@ impl App {
     fn shown(&self) -> Shown {
         Shown {
             settings: self.settings.clone(),
+            // What would be behind for the window to have the theme that's seen.
+            light: quartz_core::color::theme(self.theme_seen())
+                .map(|theme| theme.is_dark() == self.settings.theme.adaptive_invert),
             problem: self.problem.clone(),
             monitors: screens::choices(),
             drives: load::drives(),

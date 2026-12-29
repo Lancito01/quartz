@@ -531,14 +531,34 @@ fn spread(own: f32, by: Vec<(f32, f32)>, whole: f32) -> Vec<f32> {
     borders
 }
 
+const SMALL_TILES: (usize, f32, f32) = (4, 32.0, 6.0);
+
+/// Where tiles go under `top`.
+fn grid(
+    count: usize,
+    (left, right): (f32, f32),
+    top: f32,
+    (columns, tall, gap): (usize, f32, f32),
+) -> Vec<Rect> {
+    let width = (right - left - gap * (columns - 1) as f32) / columns as f32;
+    let tile = |i: usize| {
+        Rect::new(
+            left + (i % columns) as f32 * (width + gap),
+            top + (i / columns) as f32 * (tall + gap),
+            width,
+            tall,
+        )
+    };
+    (0..count).map(tile).collect()
+}
+
 /// How many tiles go beside each other, how tall they are, and between them, for controls that are made of tiles.
 pub fn tiles(control: &Control) -> Option<(usize, f32, f32)> {
     match control {
         Control::Themes => Some((COLUMNS, 72.0, 10.0)),
         Control::Layouts => Some((COLUMNS, 100.0, 10.0)),
         Control::Hidden => Some((4, HIDDEN, 6.0)),
-        Control::Places | Control::Fonts => Some((4, 32.0, 6.0)),
-        Control::Colors => Some((4, 32.0, 6.0)),
+        Control::Places | Control::Colors => Some(SMALL_TILES),
         Control::Refs => Some((8, 26.0, 6.0)),
         _ => None,
     }
@@ -553,18 +573,9 @@ fn place(
 ) -> (RowPlace, f32) {
     let (left, right) = (SIDE + WELL + PAD, WIDTH - SIDE - WELL - PAD);
     let whole = |end: f32| Rect::new(SIDE + WELL, y, WIDTH - 2.0 * (SIDE + WELL), end - y);
-    if let Some((columns, tall, gap)) = tiles(&row.control) {
+    if let Some(shape) = tiles(&row.control) {
         let count = options(&row.control).len();
-        let width = (right - left - gap * (columns - 1) as f32) / columns as f32;
-        let tile = |i: usize| {
-            Rect::new(
-                left + (i % columns) as f32 * (width + gap),
-                y + 10.0 + (i / columns) as f32 * (tall + gap),
-                width,
-                tall,
-            )
-        };
-        let tiles: Vec<_> = (0..count).map(tile).collect();
+        let tiles = grid(count, (left, right), y + 10.0, shape);
         let least = if row.control == Control::Hidden {
             y + 10.0 + HIDDEN
         } else {
@@ -612,15 +623,10 @@ fn place(
     }
 
     let tall = if row.note.is_empty() { 48.0 } else { 58.0 };
-    let label = (
-        left,
-        if row.note.is_empty() {
-            y + 24.0
-        } else {
-            y + 20.0
-        },
-    );
-    let note = (!row.note.is_empty()).then_some((left, y + 39.0));
+    // A field writes its note itself, as it says other things in that place too, and moves its name up for it.
+    let noted = !row.note.is_empty() && !row.control.is_field();
+    let label = (left, if noted { y + 20.0 } else { y + tall / 2.0 });
+    let note = noted.then_some((left, y + 39.0));
     let text = measure(row.label, TEXT, false).max(measure(row.note, SMALL, false));
     let middle = y + tall / 2.0;
     let mut end = y + tall;
@@ -659,6 +665,22 @@ fn place(
                 ));
             }
             whole
+        }
+        Control::Fonts => {
+            // The button, and under it the fonts while they're unfolded.
+            let button = at(KEY, GROOVE);
+            let count = options(&row.control).len().saturating_sub(1);
+            let tiles = grid(count, (left, right), end, SMALL_TILES);
+            places.push(button);
+            places.extend(&tiles);
+            match tiles.last() {
+                Some(last) => {
+                    end = last.bottom() + 10.0;
+                    let tall = last.bottom() - button.y;
+                    Rect::new(left, button.y, right - left, tall)
+                }
+                None => button,
+            }
         }
         Control::Button(_, text) => at((measure(text, TEXT, true) + 32.0).ceil(), GROOVE),
         _ => {
@@ -807,12 +829,13 @@ impl Layout {
 mod tests {
     use super::*;
     use crate::arrangement::{MOST_GROUPS, Part, Side};
-    use crate::presets::PRESETS;
+    use crate::presets::PALETTES;
 
     fn names(control: &Control) -> Vec<String> {
         match control {
             Control::Choice(options) => options.iter().map(|(_, name)| (*name).into()).collect(),
-            Control::Themes => PRESETS.iter().map(|theme| theme.name.into()).collect(),
+            Control::Themes => PALETTES.iter().map(|one| one.name.into()).collect(),
+            Control::Shades(_) => (0..3).map(|i| format!("Macchiato {i}")).collect(),
             Control::Drives => vec!["C:".into(), "D:".into()],
             Control::Layouts => (0..9).map(|i| format!("Layout {i}")).collect(),
             Control::Places => (0..12).map(|i| format!("Place {i}")).collect(),

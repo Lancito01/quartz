@@ -1,6 +1,6 @@
 //! What's kept in `home.json`. It has what its owner wrote, so nothing of it goes anywhere else.
 
-use super::{Focus, NAME, Phase, Run, State, Timer, Todo, Total, time, todo};
+use super::{Focus, NAME, Own, Phase, Run, State, Timer, Todo, Total, own, time, todo};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -61,12 +61,21 @@ pub fn read(text: &str) -> Read {
         over: one::<(Phase, i64)>(take("over"), &mut whole),
         total: one::<Total>(take("total"), &mut whole).unwrap_or_default(),
         todos: list::<Todo>(take("todos"), &mut whole),
+        events: list::<Own>(take("events"), &mut whole),
         last: one::<i64>(take("last"), &mut whole).unwrap_or_default(),
         seen: Vec::new(),
     };
     let mut ids = std::collections::HashSet::new();
     state.timers.retain(|timer| ids.insert(timer.id));
     state.todos.retain(|todo| ids.insert(todo.id));
+    state.events.retain(|event| ids.insert(event.id));
+    for event in &mut state.events {
+        cut(&mut event.title, own::TITLE);
+        event.at = event.at.filter(|at| *at < 24 * 60);
+        event.color = event.color.min(own::COLORS.len() as u8 - 1);
+        // Some ten thousand years around now.
+        event.day = event.day.clamp(-4_000_000, 4_000_000);
+    }
     for timer in &mut state.timers {
         timer.length = timer.length.clamp(time::SHORTEST, time::LONGEST);
         cut(&mut timer.name, NAME);
@@ -101,6 +110,7 @@ pub fn write(state: &State, more: &Map<String, Value>) -> String {
         total: Total,
         last: i64,
         todos: &'a [Todo],
+        events: &'a [Own],
     }
     let all = All {
         timers: &state.timers,
@@ -109,6 +119,7 @@ pub fn write(state: &State, more: &Map<String, Value>) -> String {
         total: state.total,
         last: state.last,
         todos: &state.todos,
+        events: &state.events,
     };
     let mut all = serde_json::to_value(all).unwrap_or_else(|_| json!({}));
     if let Value::Object(all) = &mut all {
@@ -164,6 +175,7 @@ pub fn merged(base: &State, ours: &State, theirs: &State) -> State {
         over: pick(&base.over, &ours.over, &theirs.over),
         total,
         todos: lists(&base.todos, &ours.todos, &theirs.todos, |todo| todo.id),
+        events: lists(&base.events, &ours.events, &theirs.events, |event| event.id),
         last: pick(&base.last, &ours.last, &theirs.last),
         seen: ours.seen.clone(),
     }
@@ -244,6 +256,15 @@ mod tests {
             &Home::default(),
         );
         state.over = Some((Phase::Break, NOON));
+        let event = Own {
+            id: 0,
+            title: "Rent".into(),
+            day: 20_900,
+            at: Some(600),
+            repeat: super::super::Repeat::Monthly,
+            color: 3,
+        };
+        state.keep_event(event, NOON);
         state.total = Total {
             day: 20_833,
             worked: 7,

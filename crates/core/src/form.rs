@@ -4,6 +4,7 @@
 use crate::arrangement::Side;
 use crate::hidden::{unfinished, unfinished_setting};
 use crate::keys::Shortcut;
+use crate::presets::{self, Palette};
 use crate::screens::ALL;
 use crate::settings::{BarArt, Gradient, HoverFade, Item, Settings, Show, Skin, WorkspaceStyle};
 use crate::tiling::Layout;
@@ -16,8 +17,8 @@ pub enum Action {
     OpenFile,
     Undo,
     Reset,
-    /// The picked colour goes back to the theme's.
-    ResetColor,
+    /// Every changed colour of the theme goes back to its own.
+    ResetTheme,
     Export,
     Import,
     ImportApply,
@@ -52,8 +53,10 @@ pub enum Control {
         step: f64,
         unit: Unit,
     },
-    /// A tile for each preset.
+    /// A tile for each palette.
     Themes,
+    /// The dark or the light ones of the palette.
+    Shades(bool),
     /// The monitors there are right now.
     Monitors,
     Drives,
@@ -202,6 +205,27 @@ impl Row {
     }
 }
 
+/// Whether the palette has several of a side that shows.
+fn offers_shades(settings: &Settings, light: bool) -> bool {
+    let picked = settings.theme.picked();
+    let several = Palette::of(&picked.preset)
+        .is_some_and(|palette| palette.sides()[usize::from(light)].len() > 1);
+    several && (settings.adapts() || picked.is_light() == light)
+}
+
+/// Settings of the palette that can't be changed as things are, and why.
+pub fn off(settings: &Settings) -> Vec<(&'static str, &'static str)> {
+    let one = "This palette has only one side, so there's nothing to change to";
+    match (settings.can_adapt(), settings.adapts()) {
+        (false, _) => vec![(presets::SIDE, one), ("theme.adaptive", one)],
+        (true, true) => vec![(
+            presets::SIDE,
+            "Adaptive picks this by what's behind the bar",
+        )],
+        (true, false) => Vec::new(),
+    }
+}
+
 fn has_workspaces(settings: &Settings) -> bool {
     settings.sections.workspaces != Show::Never
 }
@@ -257,7 +281,7 @@ fn is_fixed(settings: &Settings) -> bool {
     settings.tiling.layout.is_fixed()
 }
 
-use Control::{Button, Choice, Drives, Key, Map, Monitors, Number, Text, Themes, Toggle};
+use Control::{Button, Choice, Drives, Key, Map, Monitors, Number, Shades, Text, Themes, Toggle};
 
 pub const PAGES: &[Page] = &[
     Page {
@@ -303,6 +327,21 @@ pub const PAGES: &[Page] = &[
                 title: "Color palette",
                 item: None,
                 rows: &[
+                    row(presets::FAMILY, "Palette", "", Themes),
+                    row(
+                        presets::SIDE,
+                        "Appearance",
+                        "",
+                        Choice(&[("dark", "Dark"), ("light", "Light")]),
+                    ),
+                    only(
+                        |s| offers_shades(s, false),
+                        row(presets::DARK, "Dark variant", "", Shades(false)),
+                    ),
+                    only(
+                        |s| offers_shades(s, true),
+                        row(presets::LIGHT, "Light variant", "", Shades(true)),
+                    ),
                     row(
                         "theme.adaptive",
                         "Adaptive",
@@ -310,7 +349,7 @@ pub const PAGES: &[Page] = &[
                         Toggle,
                     ),
                     only(
-                        |s| s.theme.adaptive,
+                        Settings::adapts,
                         row(
                             "theme.adaptiveBy",
                             "Adapts",
@@ -319,7 +358,7 @@ pub const PAGES: &[Page] = &[
                         ),
                     ),
                     only(
-                        |s| s.theme.adaptive,
+                        Settings::adapts,
                         row(
                             "theme.adaptiveThreshold",
                             "Light from",
@@ -328,50 +367,31 @@ pub const PAGES: &[Page] = &[
                         ),
                     ),
                     only(
-                        |s| !s.theme.adaptive,
-                        row("theme.preset", "Palette", "", Themes),
+                        Settings::adapts,
+                        row(
+                            "theme.adaptiveInvert",
+                            "Invert behavior",
+                            "Dark when it's light behind, and light when it's dark",
+                            Toggle,
+                        ),
                     ),
                 ],
-            },
-            Group {
-                title: "Over something light",
-                item: None,
-                rows: &[only(
-                    |s| s.theme.adaptive,
-                    row("theme.lightBackdropPreset", "Light", "", Themes),
-                )],
-            },
-            Group {
-                title: "Over something dark",
-                item: None,
-                rows: &[only(
-                    |s| s.theme.adaptive,
-                    row("theme.darkBackdropPreset", "Dark", "", Themes),
-                )],
             },
             Group {
                 title: "Text and shape",
                 item: None,
                 rows: &[
+                    row("theme.fontFamily", "Font", "", Control::Fonts),
                     row("theme.fontSize", "Text size", "", pixels(8.0, 32.0)),
                     row("theme.radius", "Roundness", "", pixels(0.0, 50.0)),
                 ],
             },
-            Group {
-                title: "Font",
-                item: None,
-                rows: &[row("theme.fontFamily", "Font", "", Control::Fonts)],
-            },
+            // The rows after the colours are only there while one is picked.
             Group {
                 title: "Colours",
                 item: None,
-                rows: &[row("theme.colors", "Colours", "", Control::Colors)],
-            },
-            // Only while a colour is picked, like the rows after it.
-            Group {
-                title: "Picked colour",
-                item: None,
                 rows: &[
+                    row("theme.colors", "Colours", "", Control::Colors),
                     row("colour.field", "Hue and saturation", "", Control::Field),
                     row(
                         "colour.light",
@@ -392,10 +412,10 @@ pub const PAGES: &[Page] = &[
                     ),
                     row("colour.refs", "Same as", "", Control::Refs),
                     row(
-                        "colour.reset",
-                        "The theme's own",
+                        "colors.reset",
                         "",
-                        Button(Action::ResetColor, "Reset"),
+                        "",
+                        Button(Action::ResetTheme, "Reset theme to default values"),
                     ),
                 ],
             },
@@ -1012,7 +1032,15 @@ pub const PAGES: &[Page] = &[
             Group {
                 title: "Settings button",
                 item: Some(Item::Gear),
-                rows: &[pin(Item::Gear)],
+                rows: &[
+                    row(
+                        "sections.gear",
+                        "Show",
+                        "Right-clicking the bar opens the settings too",
+                        Choice(SHOW),
+                    ),
+                    pin(Item::Gear),
+                ],
             },
         ],
     },
@@ -1611,6 +1639,20 @@ pub fn item_name(item: Item) -> &'static str {
 
 /// The value at a path like `media.barArt`.
 pub fn value(settings: &Settings, path: &str) -> Value {
+    if let Some(picked) = settings.theme.picked().read(path) {
+        return json!(picked);
+    }
+    // On, it still does nothing with some palettes.
+    if path == "theme.adaptive" {
+        return json!(settings.adapts());
+    }
+    // Colours are those of the theme that's picked.
+    if path == "theme.colors" {
+        return json!(settings.theme.own());
+    }
+    if let Some(name) = path.strip_prefix("theme.colors.") {
+        return json!(settings.theme.own().get(name));
+    }
     let all = serde_json::to_value(settings).unwrap_or(json!(null));
     all.pointer(&format!("/{}", path.replace('.', "/")))
         .cloned()
@@ -1623,10 +1665,12 @@ pub const STARTUP: &str = "startup.on";
 /// Whether a row is about the window itself and not a setting.
 pub fn virtually(path: &str) -> bool {
     [
+        "colors.",
         "colour.",
         "hidden.",
         "import.",
         "mistakes.",
+        "palette.",
         "startup.",
         "update.",
     ]
@@ -1686,6 +1730,8 @@ mod tests {
         settings.push("arrangement".into());
         // It's empty until a colour is chosen.
         settings.push("theme.colors".into());
+        // The palette and its sides are picked in place of these.
+        settings.retain(|path| !path.ends_with("reset") && !path.ends_with("Preset"));
         // Icons are pinned and ordered by dragging them, and so are the sections.
         settings.retain(|path| {
             !["tray.pinned", "tray.order"].contains(&path.as_str())
@@ -1733,6 +1779,7 @@ mod tests {
                 Text(_) => vec![json!(""), json!("São Paulo, Brazil"), json!("-23.5, -46.6")],
                 Control::Layouts => Layout::real().iter().map(|one| json!(one)).collect(),
                 Button(..)
+                | Shades(_)
                 | Control::Hidden
                 | Control::Places
                 | Control::Own

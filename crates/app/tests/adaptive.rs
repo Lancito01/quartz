@@ -168,8 +168,8 @@ extern "system" fn page(window: HWND, message: u32, wparam: WPARAM, lparam: LPAR
     LRESULT(0)
 }
 
-const OVER_LIGHT: &str = "catppuccin-latte";
-const OVER_DARK: &str = "catppuccin-mocha";
+const OVER_LIGHT: &str = "tau-light";
+const OVER_DARK: &str = "tau";
 
 /// Something flashed, and that isn't to be seen on the bar at any time after.
 fn never_all_light(bar: &Running) {
@@ -275,7 +275,7 @@ fn islands_follow_what_is_behind_them() {
     see("a light grey", [OVER_LIGHT; 2]);
     bar.set("theme.adaptiveThreshold", "80");
     see("a dark grey", [OVER_DARK; 2]);
-    bar.set("theme.darkBackdropPreset", "nord");
+    bar.set("theme.preset", "nord");
     see("nord", ["nord"; 2]);
     assert!(bar.ask(&["skin", "glass"]).0);
     bar.until("it in glass", |s| {
@@ -286,10 +286,10 @@ fn islands_follow_what_is_behind_them() {
     assert!(bar.ask(&["hide"]).0);
     page.paint(DARK, LIGHT);
     assert!(bar.ask(&["show"]).0);
-    see("what changed meanwhile", ["nord", OVER_LIGHT]);
+    see("what changed meanwhile", ["nord", "nord-light"]);
     recording.finish();
     bar.set("theme.adaptive", "false");
-    see("the usual theme", ["tau"; 2]);
+    see("the usual theme", ["nord"; 2]);
     assert!(unsafe { IsWindow(Some(handle(&bar.status()["show"]))) }.as_bool());
     assert!(bar.ask(&["quit"]).0);
     let log = bar.log();
@@ -424,6 +424,86 @@ fn follows(fills: bool) {
     let most = if fills { 750 } else { 500 };
     for took in [drawn, came, again] {
         assert!(took < Duration::from_millis(most), "{took:?}");
+    }
+    assert!(!bar.log().contains("failed"), "{}", bar.log());
+}
+
+/// Text on clear glass is dark over something light and light over something dark, each part of it by what's behind that.
+#[test]
+fn text_reads_over_what_is_behind_it() {
+    let _alone = alone();
+    let bar = Running::start(9, &[("QUARTZ_PRETEND", "pointer")]);
+    bar.until("the islands", |s| {
+        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"].is_null()
+    });
+    bar.set("theme.preset", "catppuccin-mocha");
+    assert!(bar.ask(&["skin", "glass"]).0);
+    let status = bar.settled();
+    let [first, last] = [0, 1].map(|at| numbers(&status["islands"][at]));
+    let rect = RECT {
+        left: first[0] - 60,
+        top: first[1] - 40,
+        right: last[0] + last[2] + 60,
+        bottom: first[1] + first[3] + 40,
+    };
+    let page = Page::open(rect, handle(&status["show"]));
+    // The clock has nothing but text. In one picture, as each look at the screen itself waits for a frame.
+    let items = status["items"].as_array().unwrap();
+    let clock = items.iter().find(|item| item["item"] == "clock").unwrap();
+    let island = numbers(&status["islands"][clock["island"].as_u64().unwrap() as usize]);
+    let [start, width] = ["x", "width"].map(|key| clock[key].as_f64().unwrap() as i32);
+    let (x, y, height) = (island[0] + start, island[1] + 6, island[3] - 12);
+    // The darkest and the lightest there.
+    let ends = || unsafe {
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let picture = CreateCompatibleBitmap(screen, width, height);
+        let before = SelectObject(memory, picture.into());
+        BitBlt(memory, 0, 0, width, height, Some(screen), x, y, SRCCOPY).unwrap();
+        SelectObject(memory, before);
+        let mut about = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: height,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = vec![[0u8; 4]; (width * height) as usize];
+        let into = Some(pixels.as_mut_ptr().cast());
+        let lines = height as u32;
+        GetDIBits(memory, picture, 0, lines, into, &mut about, DIB_RGB_COLORS);
+        let greys = pixels.iter().map(|pixel| i32::from(pixel[1]));
+        let ends = greys.fold((255, 0), |ends, grey| (ends.0.min(grey), ends.1.max(grey)));
+        _ = DeleteObject(picture.into());
+        _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+        ends
+    };
+    for tint in ["0", "0.2", "0.5"] {
+        bar.set("glass.tint", tint);
+        for (grey, case) in [(LIGHT, "light"), (DARK, "dark")] {
+            page.all(grey);
+            std::thread::sleep(Duration::from_millis(900));
+            let (darkest, lightest) = ends();
+            println!("tint {tint} over {case}: {darkest} to {lightest}");
+            assert!(lightest - darkest > 90, "{tint} {case}");
+            if case == "dark" {
+                assert!(
+                    lightest > 190 && darkest < 60,
+                    "{tint}: {darkest}, {lightest}"
+                );
+            } else if tint != "0.5" {
+                assert!(
+                    darkest < 60 && lightest > 150,
+                    "{tint}: {darkest}, {lightest}"
+                );
+            }
+            bar.picture(&format!("{case}-{tint}"));
+        }
     }
     assert!(!bar.log().contains("failed"), "{}", bar.log());
 }

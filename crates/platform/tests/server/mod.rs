@@ -145,6 +145,12 @@ impl Client {
         }
     }
 
+    /// How long it can be quiet before `hear` takes it for gone. Only on this very stream, as a clone keeps its own.
+    #[allow(dead_code)]
+    pub fn wait_for(&self, time: Duration) {
+        self.stream.set_read_timeout(Some(time)).unwrap();
+    }
+
     /// To say something unasked from elsewhere.
     #[allow(dead_code)]
     pub fn writer(&self) -> TcpStream {

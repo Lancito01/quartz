@@ -80,6 +80,10 @@ impl Panel {
             return None;
         };
         let place = self.page.layout.rows.get(row)?;
+        let rewind = place.row.path == "colour.hex" && self.shown.is_own();
+        if rewind && matches!(target, Target::Option(_, 1)) {
+            return Some(("Reset to default".into(), place.options[1]));
+        }
         if place.row.control != Control::Map {
             let hint = self.shown.hint(place.row.path)?;
             return Some((hint.text.clone(), place.whole));
@@ -160,7 +164,7 @@ impl Panel {
             tip::CLASS,
             &self.mover,
             &self.painter,
-            &self.shown.settings.theme(),
+            &self.shown.theme(),
             text.into(),
             (monitor.rcMonitor, about, (about.left + about.right) / 2),
         )

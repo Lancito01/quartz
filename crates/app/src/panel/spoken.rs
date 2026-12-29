@@ -129,7 +129,11 @@ impl Panel {
                         let name = if option == 0 {
                             named(&said)
                         } else {
-                            named("Clear")
+                            named(if row.path == "colour.hex" {
+                                "Reset to default"
+                            } else {
+                                "Clear"
+                            })
                         };
                         let value = &offered[option].0;
                         let target = Target::Option(index, option);
@@ -153,6 +157,7 @@ impl Panel {
                         // The picture of the bar has parts to open, not one of them to choose.
                         let role = match row.control {
                             Control::Map | Control::Hidden => Role::Button,
+                            Control::Fonts if option == 0 => Role::Button,
                             _ => Role::Choice(now == Some(option)),
                         };
                         let name = match row.control {

@@ -1,6 +1,11 @@
 //! The panel while it's open: what's typed in it, what's unfolded, and what each click and key does to the rest.
 
-use super::{Home, Key, NAME, Now, State, time, todo, todo::Deleted};
+use super::{
+    Home, Key, NAME, Now, Own, Repeat, State,
+    own::{self, read_time},
+    time, todo,
+    todo::Deleted,
+};
 use crate::field::{self, Field};
 
 /// Where something can be typed.
@@ -11,6 +16,9 @@ pub enum Which {
     /// The next one of the list.
     Add,
     Todo(u64),
+    /// Of the event that's being made or changed.
+    EventTitle,
+    EventTime,
 }
 
 /// What can be done on the panel.
@@ -32,6 +40,31 @@ pub enum Do {
     DeleteDone,
     Undo,
     Unfold,
+    /// Opens the editor for a new event on this day, or for one there is, whose day is given.
+    NewEvent(i64),
+    OpenEvent(u64),
+    /// To this day, while the editor is open.
+    MoveEvent(i64),
+    SetRepeat(Repeat),
+    SetColor(u8),
+    SaveEvent,
+    CancelEvent,
+    DeleteEvent,
+    UndoEvent,
+}
+
+/// An event while it's in the editor.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Draft {
+    /// 0 for one that's new.
+    pub id: u64,
+    pub day: i64,
+    pub title: String,
+    pub time: String,
+    pub repeat: Repeat,
+    pub color: u8,
+    /// What's typed for the time can't be one.
+    pub wrong: bool,
 }
 
 /// What came of something, for whoever shows and keeps it.
@@ -57,6 +90,9 @@ pub struct Desk {
     pub deleted: Deleted,
     /// The one that's dragged, and which it would be among those like it.
     pub held: Option<(u64, usize)>,
+    pub draft: Option<Draft>,
+    /// The event that was deleted last, to take that back.
+    pub gone: Option<Own>,
 }
 
 impl Desk {
@@ -75,6 +111,13 @@ impl Desk {
                 .todo(id)
                 .map(|todo| todo.text.clone())
                 .unwrap_or_default(),
+            Which::EventTitle | Which::EventTime => {
+                let of = |draft: &Draft| match which {
+                    Which::EventTitle => draft.title.clone(),
+                    _ => draft.time.clone(),
+                };
+                self.draft.as_ref().map(of).unwrap_or_default()
+            }
         }
     }
 
@@ -93,6 +136,8 @@ impl Desk {
         let most = match which {
             Which::Time | Which::Name => NAME,
             Which::Add | Which::Todo(_) => todo::LONGEST,
+            Which::EventTitle => own::TITLE,
+            Which::EventTime => 12,
         };
         let mut field = Field::with(&self.text(which, state), most);
         if which == Which::Time {
@@ -122,6 +167,17 @@ impl Desk {
                         self.deleted = gone;
                     }
                     return true;
+                }
+            }
+            Which::EventTitle => {
+                if let Some(draft) = &mut self.draft {
+                    draft.title = text;
+                }
+            }
+            Which::EventTime => {
+                if let Some(draft) = &mut self.draft {
+                    draft.wrong = read_time(&text).is_none();
+                    draft.time = text.trim().into();
                 }
             }
         }
@@ -159,10 +215,49 @@ impl Desk {
         started
     }
 
+    /// Keeps what's in the editor and closes it, unless its time can't be one. True if the state is another.
+    fn save(&mut self, state: &mut State, now: Now) -> bool {
+        self.finish(state);
+        let Some(draft) = &self.draft else {
+            return false;
+        };
+        let Some(at) = read_time(&draft.time) else {
+            self.begin(Which::EventTime, state);
+            return false;
+        };
+        let title = match draft.title.trim() {
+            "" => "Event".into(),
+            title => title.into(),
+        };
+        let event = Own {
+            id: draft.id,
+            title,
+            day: draft.day,
+            at,
+            repeat: draft.repeat,
+            color: draft.color,
+        };
+        state.keep_event(event, now.at);
+        self.draft = None;
+        true
+    }
+
+    /// Closes the editor without keeping anything.
+    fn drop_draft(&mut self) {
+        let of_draft = |(which, _): &(Which, Field)| {
+            matches!(which, Which::EventTitle | Which::EventTime)
+        };
+        if self.typing.as_ref().is_some_and(of_draft) {
+            self.typing = None;
+        }
+        self.draft = None;
+    }
+
     pub fn act(&mut self, does: Do, state: &mut State, now: Now, like: &Home) -> Done {
         // A click anywhere else is done with what's typed.
         let mut changed = match does {
-            Do::Type(_) | Do::Start => false,
+            // These go on with what's typed.
+            Do::Type(_) | Do::Start | Do::MoveEvent(_) | Do::SetRepeat(_) | Do::SetColor(_) => false,
             _ => self.finish(state),
         };
         if !matches!(
@@ -170,6 +265,9 @@ impl Desk {
             Do::Undo | Do::Delete(_) | Do::DeleteDone | Do::Type(_)
         ) {
             self.deleted.clear();
+        }
+        if !matches!(does, Do::UndoEvent) {
+            self.gone = None;
         }
         let deleted = |gone: Deleted, desk: &mut Self| {
             let any = !gone.is_empty();
@@ -231,6 +329,65 @@ impl Desk {
                 self.unfolded = !self.unfolded;
                 false
             }
+            Do::NewEvent(day) => {
+                self.drop_draft();
+                self.draft = Some(Draft {
+                    day,
+                    ..Draft::default()
+                });
+                self.begin(Which::EventTitle, state);
+                false
+            }
+            Do::OpenEvent(id) => {
+                self.drop_draft();
+                self.draft = state.event(id).map(|event| Draft {
+                    id,
+                    day: event.day,
+                    title: event.title.clone(),
+                    time: event
+                        .at
+                        .map_or_else(String::new, |at| format!("{:02}:{:02}", at / 60, at % 60)),
+                    repeat: event.repeat,
+                    color: event.color,
+                    wrong: false,
+                });
+                false
+            }
+            Do::MoveEvent(day) => {
+                if let Some(draft) = &mut self.draft {
+                    draft.day = day;
+                }
+                false
+            }
+            Do::SetRepeat(repeat) => {
+                if let Some(draft) = &mut self.draft {
+                    draft.repeat = repeat;
+                }
+                false
+            }
+            Do::SetColor(color) => {
+                if let Some(draft) = &mut self.draft {
+                    draft.color = color;
+                }
+                false
+            }
+            Do::SaveEvent => self.save(state, now),
+            Do::CancelEvent => {
+                self.drop_draft();
+                false
+            }
+            Do::DeleteEvent => {
+                let id = self.draft.as_ref().map_or(0, |draft| draft.id);
+                self.drop_draft();
+                self.gone = state.delete_event(id);
+                self.gone.is_some()
+            }
+            Do::UndoEvent => {
+                let gone = self.gone.take();
+                let any = gone.is_some();
+                state.events.extend(gone);
+                any
+            }
         };
         Done {
             changed,
@@ -288,10 +445,12 @@ impl Desk {
                     }
                 }
                 Which::Todo(_) => done.changed = self.finish(state),
+                Which::EventTitle | Which::EventTime => done.changed = self.save(state, now),
             },
             // The one in the list stays as it was.
             field::Key::Escape => match which {
                 Which::Todo(_) => self.typing = None,
+                Which::EventTitle | Which::EventTime => self.drop_draft(),
                 _ => done.changed = self.finish(state),
             },
             field::Key::Tab => done.changed = self.finish(state),
@@ -303,6 +462,7 @@ impl Desk {
     pub fn leave(&mut self, state: &mut State) -> bool {
         self.held = None;
         self.deleted.clear();
+        self.gone = None;
         self.finish(state)
     }
 
@@ -458,6 +618,46 @@ mod tests {
         assert_eq!(panel.desk.text(Which::Add, &panel.state), "half a");
         assert!(!panel.desk.leave(&mut panel.state));
         assert_eq!(panel.desk.text(Which::Add, &panel.state), "half a");
+    }
+
+    #[test]
+    fn an_event_is_made_changed_and_taken_back() {
+        let mut panel = Panel::new();
+        panel.act(Do::NewEvent(20_900));
+        panel.desk.insert("Rent");
+        panel.act(Do::SetRepeat(Repeat::Monthly));
+        panel.act(Do::SetColor(2));
+        panel.act(Do::Type(Which::EventTime));
+        panel.desk.insert("soon");
+        // A time that isn't one is put right before it's kept.
+        assert!(!panel.act(Do::SaveEvent) && panel.desk.draft.as_ref().unwrap().wrong);
+        panel.key(field::Key::All);
+        panel.desk.insert("9:30");
+        assert!(panel.key(field::Key::Enter).changed && panel.desk.draft.is_none());
+        let kept = panel.state.events[0].clone();
+        assert_eq!(
+            (kept.title.as_str(), kept.at, kept.repeat, kept.color),
+            ("Rent", Some(570), Repeat::Monthly, 2)
+        );
+        // Opened again, it's the same one, and every time of it changes.
+        panel.act(Do::OpenEvent(kept.id));
+        assert_eq!(panel.desk.text(Which::EventTime, &panel.state), "09:30");
+        panel.act(Do::MoveEvent(20_901));
+        assert!(panel.act(Do::SaveEvent));
+        assert_eq!((panel.state.events.len(), panel.state.events[0].day), (1, 20_901));
+        panel.act(Do::OpenEvent(kept.id));
+        panel.act(Do::Type(Which::EventTitle));
+        panel.desk.insert(" day");
+        assert!(!panel.key(field::Key::Escape).changed && panel.desk.draft.is_none());
+        assert_eq!(panel.state.events[0].title, "Rent");
+        panel.act(Do::OpenEvent(kept.id));
+        assert!(panel.act(Do::DeleteEvent) && panel.state.events.is_empty());
+        assert!(panel.act(Do::UndoEvent) && panel.state.events.len() == 1);
+        // Nothing typed is all day, without a title it still has one.
+        panel.act(Do::NewEvent(5));
+        assert!(panel.act(Do::SaveEvent));
+        assert_eq!((panel.state.events[1].title.as_str(), panel.state.events[1].at), ("Event", None));
+        assert_ne!(panel.state.events[0].id, panel.state.events[1].id);
     }
 
     #[test]

@@ -1,7 +1,6 @@
 //! What the islands and flyouts are made of, as the settings say.
 
 use quartz_core::{
-    color::through_glass,
     presets::Theme,
     settings::{Backdrop, Settings, Skin},
 };
@@ -22,10 +21,8 @@ pub fn of(
     if settings.skin == Skin::Solid {
         return Ok(Material::Solid(theme.bg));
     }
-    let level = through_glass(theme, alpha);
     Ok(match settings.glass.backdrop {
         Backdrop::Live => Material::Live {
-            level,
             tint: theme.bg,
             alpha,
         },
@@ -50,7 +47,6 @@ pub fn of(
                 ))?;
                 Material::Wallpaper {
                     brush,
-                    level,
                     tint: theme.bg,
                     alpha,
                 }

@@ -27,7 +27,7 @@ Quartz is written from scratch in Rust and drawn by Windows' own compositor, wit
 | --- | --- | --- |
 | <img src="docs/home.png" alt="Calendar, to-do, player, timers and focus"> | <img src="docs/volume.png" alt="Outputs and inputs with their levels"> | <img src="docs/system.png" alt="Processor graph, busiest programs and PC details"> |
 
-| Arrange the bar by dragging | Ten themes, or your own colours |
+| Arrange the bar by dragging | 15 palettes, or your own colours |
 | --- | --- |
 | <img src="docs/settings-sections.png" alt="The Sections page of the settings"> | <img src="docs/settings-themes.png" alt="The Appearance page of the settings"> |
 
@@ -36,7 +36,7 @@ Quartz is written from scratch in Rust and drawn by Windows' own compositor, wit
 - **Sections you arrange yourself:** clock, music, volume, network, processor, memory, disk, battery, weather, keyboard layout, tray, AI limits, power and workspaces, in as many groups as you like, on every monitor.
 - **Panels:** a click opens more: calendar, to-do, timers and focus; every player with something to play; sound devices and their levels; network, system and power.
 - **Music:** cover art behind the title, a live equalizer that listens only to the app that's playing, and a clock and music section that can join into one.
-- **Looks:** solid or glass, ten colour presets or your own, rounded, attached or floating shapes. With adaptive theming, each group turns light or dark by what's behind it.
+- **Looks:** solid or glass, 15 colour palettes or your own, rounded, attached or floating shapes. Most palettes have a dark and a light side, some with several variants (Catppuccin Mocha, Macchiato, Frappé and Latte). With adaptive theming, each group turns light or dark by what's behind it.
 - **GlazeWM:** workspaces with their windows, a map of the layout, and optional auto tiling.
 - **Out of the way:** click-through mode, a key to hide the bar, and one to move it between top and bottom.
 - **Settings with a live preview,** undo, import and export, usable by keyboard and screen reader.

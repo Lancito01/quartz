@@ -123,7 +123,10 @@ fn every_setting_of_the_same_name_is_taken() {
     let known = |path: &str| !unfinished_setting(path);
     for (path, given) in given.iter().filter(|(path, _)| known(path)) {
         let now = value(&settings, path);
-        if let Some(number) = given.as_f64() {
+        if *path == "theme.preset" {
+            // Not used there while it's adaptive, and here it's the palette of the dark one.
+            assert_eq!(now, "material");
+        } else if let Some(number) = given.as_f64() {
             assert_eq!(now.as_f64(), Some(number), "{path}");
         } else if !path.starts_with("tiling.") || !given.is_object() {
             assert_eq!(now, *given, "{path}");
@@ -143,7 +146,7 @@ fn every_setting_of_the_same_name_is_taken() {
             "Tray > Show: stands in for Windows' own tray",
         ),
         (&plan.changes, "Tray > Show: Never → If it fits"),
-        (&plan.changes, "Color palette > Palette: tau → nord"),
+        (&plan.changes, "Color palette > Palette: tau → material"),
     ] {
         let there = !line.starts_with("Tray") || TRAY_READY;
         assert_eq!(all.iter().any(|one| one == line), there, "{line}: {all:#?}");

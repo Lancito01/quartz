@@ -8,6 +8,7 @@ use crate::{
 };
 use quartz_core::{
     calendar::{self, Calendar, Day},
+    home::Do,
     flyout::{Act, Kind, Sheet},
     graph::History,
     layout::Hit,
@@ -584,9 +585,8 @@ impl App {
                 view,
             } = dates;
             let days = view.days(style.first_day, *today, region);
-            let events = self.events(days);
-            let agenda = events.as_ref().map(|events| self.agenda(events));
-            view.sheet(style, *today, region, agenda)
+            let events = self.events(days).unwrap_or_default();
+            view.sheet(style, *today, region, Some(self.agenda(&events)))
         });
         sheet.unwrap_or_default()
     }
@@ -756,6 +756,8 @@ impl App {
                 if let Some(dates) = &mut self.dates {
                     dates.view.pick(Day::from_number(number));
                 }
+                // One in the editor goes to that day.
+                self.act_home(Do::MoveEvent(number));
             }
             Act::Today => {
                 if let Some(dates) = &mut self.dates {

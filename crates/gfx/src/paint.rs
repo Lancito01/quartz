@@ -174,6 +174,8 @@ pub enum Icon {
     /// Out of a door.
     Leave,
     Restart,
+    /// Back to how it was: round against the clock.
+    Rewind,
     Power,
     /// Four points, as programs that think are marked.
     Spark,
@@ -496,6 +498,10 @@ impl Icon {
                 Line(&[(12.0, 3.0), (12.0, 15.0)]),
                 Line(&[(7.0, 10.5), (12.0, 15.5), (17.0, 10.5)]),
                 Line(&[(4.0, 16.5), (4.0, 20.5), (20.0, 20.5), (20.0, 16.5)]),
+            ],
+            Icon::Rewind => &[
+                Arc(12.0, 12.0, 8.5, -135.0, 180.0),
+                Line(&[(6.0, 1.5), (6.0, 6.0), (10.5, 6.0)]),
             ],
             Icon::Power => &[
                 Arc(12.0, 13.0, 8.5, -52.0, 232.0),
@@ -1078,6 +1084,56 @@ impl Canvas<'_> {
                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             )
         };
+        Ok(())
+    }
+
+    /// The logo: a window with the bar's three islands at its bottom, as in `assets/logo.svg`.
+    pub fn logo(&self, size: f32, [from, to, on]: [Rgb; 3]) -> Result<()> {
+        let unit = size / 32.0;
+        let round = |x: f32, y: f32, width: f32, height: f32, radius: f32| D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: x * unit,
+                top: y * unit,
+                right: (x + width) * unit,
+                bottom: (y + height) * unit,
+            },
+            radiusX: radius * unit,
+            radiusY: radius * unit,
+        };
+        let stop = |position, rgb| D2D1_GRADIENT_STOP {
+            position,
+            color: d2d_color(rgb, 1.0),
+        };
+        unsafe {
+            let stops = self.context.CreateGradientStopCollection(
+                &[stop(0.0, from), stop(1.0, to)],
+                D2D1_COLOR_SPACE_SRGB,
+                D2D1_COLOR_SPACE_SRGB,
+                D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                D2D1_EXTEND_MODE_CLAMP,
+                D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
+            )?;
+            let corner = |at: f32| Vector2 {
+                X: at * unit,
+                Y: at * unit,
+            };
+            let ends = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                startPoint: corner(2.0),
+                endPoint: corner(30.0),
+            };
+            let body = self
+                .context
+                .CreateLinearGradientBrush(&ends, None, &stops)?;
+            self.context
+                .FillRoundedRectangle(&round(2.0, 2.0, 28.0, 28.0, 7.0), &body);
+            let ink = self
+                .context
+                .CreateSolidColorBrush(&d2d_color(on, 1.0), None)?;
+            for (x, width) in [(6.0, 4.0), (12.0, 8.0), (22.0, 4.0)] {
+                self.context
+                    .FillRoundedRectangle(&round(x, 22.0, width, 4.0, 2.0), &ink);
+            }
+        }
         Ok(())
     }
 

@@ -199,28 +199,54 @@ fn the_theme_lists_and_the_logo_show_what_was_picked() {
     let icon = || unsafe { SendMessageW(bar.settings(), WM_GETICON, Some(WPARAM(1)), None).0 };
     let usual = icon();
     assert_eq!(bar.status()["logo"], "tau");
-    bar.click("theme.preset=nord");
+    bar.click("palette.family=nord");
     bar.until("nord", |s| {
-        s["settings"]["drawn"]["theme.preset"] == "nord" && s["logo"] == "nord"
+        s["settings"]["drawn"]["palette.family"] == "nord" && s["logo"] == "nord"
     });
     assert!(icon() != 0 && icon() != usual);
 
     bar.until("it saved", |s| s["saved"] == true);
     bar.set("theme.adaptive", "true");
-    for (path, theme) in [
-        ("theme.lightBackdropPreset", "rose-pine-dawn"),
-        ("theme.darkBackdropPreset", "material"),
-    ] {
-        bar.until("the lists", |s| s["settings"]["places"][path].is_array());
-        bar.click(&format!("{path}={theme}"));
-        bar.until(theme, |s| s["settings"]["drawn"][path] == theme);
-    }
-    // Whichever of the two shows now.
+    // Nord goes to its other side by what's behind the bar, and this window with it.
     bar.until("its logo", |s| {
-        ["rose-pine-dawn", "material"].contains(&s["logo"].as_str().unwrap_or_default())
+        ["nord", "nord-light"].contains(&s["logo"].as_str().unwrap_or_default())
+            && s["themes"].as_array().unwrap().contains(&s["logo"])
+    });
+    bar.click("palette.family=rose-pine");
+    bar.until("the variants", |s| {
+        s["settings"]["places"]["palette.dark"].is_array()
+    });
+    bar.click("palette.dark=rose-pine-moon");
+    bar.until("the moon", |s| {
+        s["settings"]["drawn"]["palette.dark"] == "rose-pine-moon"
+    });
+    bar.until("its logo", |s| {
+        ["rose-pine-dawn", "rose-pine-moon"].contains(&s["logo"].as_str().unwrap_or_default())
             && s["themes"].as_array().unwrap().contains(&s["logo"])
     });
     bar.settings_picture("lists");
+    // One with a dark side only doesn't adapt, and says so.
+    bar.click("palette.family=monokai");
+    bar.until("monokai", |s| s["logo"] == "monokai");
+    let settings = &bar.status()["settings"];
+    let before = settings["drawn"]["palette.side"].clone();
+    let greyed = settings["greyed"].as_array().unwrap();
+    for path in ["palette.side", "theme.adaptive"] {
+        assert!(greyed.contains(&path.into()), "{greyed:?}");
+    }
+    bar.click("palette.side=light");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let status = bar.status();
+    assert_eq!(status["settings"]["drawn"]["palette.side"], before);
+    assert_eq!(status["logo"], "monokai");
+    bar.settings_picture("one-side");
+    // The window has as much of the tint as the bar.
+    bar.set("skin", "glass");
+    for tint in ["0.5", "1"] {
+        bar.set("glass.tint", tint);
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        bar.settings_picture(&format!("tint-{tint}"));
+    }
     assert_eq!(numbers(&bar.status()["window"])[0], monitor().1.left);
     calm(&bar);
 }

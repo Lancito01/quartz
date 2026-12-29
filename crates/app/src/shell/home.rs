@@ -17,7 +17,7 @@ use quartz_core::{
     events, field,
     flyout::{Act, Kind, Role, Sheet},
     home::{
-        Desk, Do, End, Key, Now, Pill, Run, State, Which,
+        Desk, Do, End, Key, Now, Own, Pill, Run, State, Which,
         desk::{self, Done},
         sheet::{Shown, row_of, todo_of, wrap},
         store, time,
@@ -205,6 +205,14 @@ impl App {
         written?;
         (home.text, home.base, home.behind) = (text, home.state.clone(), false);
         Ok(())
+    }
+
+    pub(super) fn own_events(&self) -> &[Own] {
+        &self.at_home.state.events
+    }
+
+    pub(super) fn own_editor(&self) -> (&Desk, &State) {
+        (&self.at_home.desk, &self.at_home.state)
     }
 
     /// Ends what's over by now, and tells it. Gives whether anything did.
@@ -554,8 +562,18 @@ impl App {
             .act(does, &mut home.state, now(), &self.settings.home);
         self.home_done(done);
         // The keyboard stays with what's typed.
-        if let Do::Type(which) = does {
-            self.go_to_field(which);
+        match does {
+            Do::Type(which) => self.go_to_field(which),
+            // The editor has to be there first.
+            Do::NewEvent(_) | Do::OpenEvent(_) => {
+                self.try_flyout(Self::show_flyout);
+                let title = matches!(does, Do::NewEvent(_));
+                self.go_to_field(Which::EventTitle);
+                if !title {
+                    self.at_home.desk.finish(&mut self.at_home.state);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -565,6 +583,8 @@ impl App {
             Which::Name => "timer name".into(),
             Which::Add => "list add".into(),
             Which::Todo(id) => row_of(id),
+            Which::EventTitle => "event title".into(),
+            Which::EventTime => "event time".into(),
         };
         self.try_flyout(|app| {
             let open = app.flyouts.last_mut().filter(|open| open.is_open());
@@ -827,6 +847,8 @@ impl App {
             "ended": runs(|run| matches!(run, Run::Ended(_))),
             "focus": state.focus.map(|focus| focus.phase),
             "open": state.open().count(),
+            "events": state.events.len(),
+            "editing": desk.draft.is_some(),
             "done": state.done().count(),
             "lit": state.is_lit(),
             "typing": desk.is_typing(),

@@ -1,13 +1,14 @@
 # Saves pictures of a flyout, opened in a bar of its own that does nothing to the sound or a player:
-# tools/flyout.ps1 out.png [-Section volume] [-Set skin=glass,theme.preset=nord] [-Devices json] [-Playing json] [-Today 2026-12-27] [-Network file.json] [-System file.json] [-Keys 9,9] [-Zoom 2]
+# tools/flyout.ps1 out.png [-Section volume] [-Set skin=glass,theme.preset=nord] [-Devices json] [-Playing json] [-Today 2026-12-27] [-Network file.json] [-System file.json] [-Keys 9,9] [-Zoom 2] [-Kept home.json]
 # Run it inside tools/alone.ps1. -Exe takes another build. -Around has that much of what's beside it in the picture, for its shadow; put
 # a window of your own there first. -Hover and -Down put the pointer on a part, by its place in the status, or press there.
-param([Parameter(Mandatory)][string]$Out, [string]$Section = 'volume', [string[]]$Set = @(), [string]$Devices, [string]$Playing, [string]$Today, [string]$Network, [string]$System,
+param([Parameter(Mandatory)][string]$Out, [string]$Section = 'volume', [string[]]$Set = @(), [string]$Devices, [string]$Playing, [string]$Today, [string]$Network, [string]$System, [string]$Kept,
     [int[]]$Keys = @(), [int]$Zoom = 1, [int]$Wait = 700, [int]$Around = 0, [int]$Hover = -1, [int]$Down = -1, [string]$Exe = "$PSScriptRoot\..\target\debug\quartz.exe")
 if (-not ('Post' -as [type])) { Add-Type 'using System;using System.Runtime.InteropServices;public class Post{[DllImport("user32.dll")]public static extern bool PostMessageW(IntPtr w,uint m,IntPtr a,IntPtr b);[DllImport("user32.dll")]public static extern bool SetThreadDpiAwarenessContext(IntPtr v);}' }
 [void][Post]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $home_ = Join-Path ([IO.Path]::GetTempPath()) "quartz-look-$PID"
 New-Item -ItemType Directory -Force $home_ | Out-Null
+if ($Kept) { Copy-Item $Kept "$home_\home.json" }
 $before = @{}
 $with = @{ QUARTZ_HOME = $home_; QUARTZ_PRETEND = 'pointer'; QUARTZ_GLAZEWM_PORT = '1' }
 if ($Devices) { $with.QUARTZ_DEVICES = $Devices }

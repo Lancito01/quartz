@@ -19,16 +19,14 @@ use windows_numerics::{Vector2, Vector3};
 /// What an island is made of.
 pub enum Material {
     Solid(Rgb),
-    /// The windows behind, held back so far (`effects::level`), with this tint over them.
+    /// The windows behind, with this tint over them.
     Live {
-        level: (f32, f32),
         tint: Rgb,
         alpha: f32,
     },
     /// The wallpaper, painted once: its surface brush, how much bigger it has to be shown, and where it starts.
     Wallpaper {
         brush: CompositionSurfaceBrush,
-        level: (f32, f32),
         tint: Rgb,
         alpha: f32,
     },
@@ -206,22 +204,14 @@ impl Island {
         };
         match material {
             Material::Solid(rgb) => drop(tinted(rgb, 1.0)?),
-            Material::Live { level, tint, alpha } => {
+            Material::Live { tint, alpha } => {
                 let behind = compositor.CreateHostBackdropBrush()?.cast()?;
-                let effect = effects::saturate(effects::input("behind")?, 1.5)?;
-                let effect = effects::level(effect, level)?;
+                let effect = effects::live(effects::input("behind")?)?;
                 layer(&effects::brush(compositor, &effect, &[("behind", &behind)])?.cast()?)?;
                 tinted(tint, alpha)?;
             }
-            Material::Wallpaper {
-                brush,
-                level,
-                tint,
-                alpha,
-            } => {
-                let effect = effects::level(effects::input("behind")?, level)?;
-                let behind = brush.cast()?;
-                layer(&effects::brush(compositor, &effect, &[("behind", &behind)])?.cast()?)?;
+            Material::Wallpaper { brush, tint, alpha } => {
+                layer(&brush.cast()?)?;
                 // Stays with the screen while the island moves over it.
                 mover.bind(
                     &brush.cast()?,

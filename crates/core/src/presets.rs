@@ -38,7 +38,72 @@ pub struct Theme {
     pub ws: [Rgb; 5],
 }
 
-pub const PRESETS: [Theme; 10] = [
+/// The colour of an event by its number: the accent, or one of the rainbow, darker on a light ground.
+pub fn mark(theme: &Theme, color: u8) -> Rgb {
+    const DARK: [u32; 7] = [
+        0xff6b6b, 0xff9f43, 0xffd43b, 0x51cf66, 0x4dabf7, 0x7c83fd, 0xda77f2,
+    ];
+    const LIGHT: [u32; 7] = [
+        0xd6303a, 0xd9540f, 0xb08500, 0x2b8a3e, 0x1971c2, 0x4545c9, 0x9c36b5,
+    ];
+    let light = theme.bg.contrast(Rgb(0)) > theme.bg.contrast(Rgb(0xffffff));
+    let of = if light { LIGHT } else { DARK };
+    let one = usize::from(color).checked_sub(1).and_then(|at| of.get(at));
+    one.map_or(theme.accent, |rgb| Rgb(*rgb))
+}
+
+/// One with the colours that most palettes have: background, text, muted, accent, red, orange, yellow, green, cyan, blue, purple.
+const fn made(name: &'static str, colors: [u32; 11]) -> Theme {
+    let [
+        bg,
+        text,
+        muted,
+        accent,
+        red,
+        orange,
+        yellow,
+        green,
+        cyan,
+        blue,
+        purple,
+    ] = colors;
+    let (bg, text, muted, accent) = (Rgb(bg), Rgb(text), Rgb(muted), Rgb(accent));
+    let (red, orange, yellow, green) = (Rgb(red), Rgb(orange), Rgb(yellow), Rgb(green));
+    let (cyan, blue, purple) = (Rgb(cyan), Rgb(blue), Rgb(purple));
+    Theme {
+        name,
+        text,
+        accent,
+        bg,
+        bg_focused: (accent, 0.4),
+        bg_unfocused: (bg, 0.5),
+        muted,
+        icon: red,
+        memory: purple,
+        cpu: blue,
+        cpu_high_usage: red,
+        memory_high_usage: red,
+        disk: orange,
+        disk_high_usage: red,
+        battery_good: green,
+        battery_mid: yellow,
+        battery_low: red,
+        focused_process: text,
+        process: muted,
+        tiling_direction: cyan,
+        click_through: cyan,
+        paused: cyan,
+        network: text,
+        weather: text,
+        keyboard: text,
+        volume_start: purple,
+        volume_end: accent,
+        volume_inner: accent,
+        ws: [accent, purple, cyan, green, orange],
+    }
+}
+
+pub const PRESETS: [Theme; 36] = [
     Theme {
         name: "tau",
         text: Rgb(0xe0e0e0),
@@ -409,4 +474,422 @@ pub const PRESETS: [Theme; 10] = [
             Rgb(0xf06090),
         ],
     },
+    made(
+        "tau-light",
+        [
+            0xf6f3f0, 0x33302e, 0x7a736d, 0xd95a00, 0xc92a26, 0xd95a00, 0xb97700, 0x7d8a1e,
+            0xa86400, 0xc44500, 0xb3402c,
+        ],
+    ),
+    made(
+        "nord-light",
+        [
+            0xe9edf3, 0x2e3440, 0x5b6880, 0x4c7fa3, 0xb0454f, 0xb8613f, 0x9a7416, 0x5c8145,
+            0x3d8583, 0x4c78a8, 0x8f6389,
+        ],
+    ),
+    made(
+        "material-light",
+        [
+            0xfafafa, 0x263238, 0x607d8b, 0x00897b, 0xd32f2f, 0xe65100, 0xb27c00, 0x388e3c,
+            0x00838f, 0x1976d2, 0x8e24aa,
+        ],
+    ),
+    made(
+        "gruvbox",
+        [
+            0x282828, 0xebdbb2, 0xa89984, 0xfe8019, 0xfb4934, 0xfe8019, 0xfabd2f, 0xb8bb26,
+            0x8ec07c, 0x83a598, 0xd3869b,
+        ],
+    ),
+    made(
+        "gruvbox-hard",
+        [
+            0x1d2021, 0xebdbb2, 0xa89984, 0xfe8019, 0xfb4934, 0xfe8019, 0xfabd2f, 0xb8bb26,
+            0x8ec07c, 0x83a598, 0xd3869b,
+        ],
+    ),
+    made(
+        "gruvbox-light",
+        [
+            0xfbf1c7, 0x3c3836, 0x7c6f64, 0xaf3a03, 0x9d0006, 0xaf3a03, 0xb57614, 0x79740e,
+            0x427b58, 0x076678, 0x8f3f71,
+        ],
+    ),
+    made(
+        "tokyo-night",
+        [
+            0x1a1b26, 0xc0caf5, 0x787c99, 0x7aa2f7, 0xf7768e, 0xff9e64, 0xe0af68, 0x9ece6a,
+            0x7dcfff, 0x7aa2f7, 0xbb9af7,
+        ],
+    ),
+    made(
+        "tokyo-night-storm",
+        [
+            0x24283b, 0xc0caf5, 0x8089b3, 0x7aa2f7, 0xf7768e, 0xff9e64, 0xe0af68, 0x9ece6a,
+            0x7dcfff, 0x7aa2f7, 0xbb9af7,
+        ],
+    ),
+    made(
+        "tokyo-night-moon",
+        [
+            0x222436, 0xc8d3f5, 0x828bb8, 0x82aaff, 0xff757f, 0xff966c, 0xffc777, 0xc3e88d,
+            0x86e1fc, 0x82aaff, 0xc099ff,
+        ],
+    ),
+    made(
+        "tokyo-night-day",
+        [
+            0xe1e2e7, 0x343b58, 0x6172b0, 0x2e7de9, 0xd2154f, 0xb15c00, 0x8c6c3e, 0x587539,
+            0x007197, 0x2e7de9, 0x9854f1,
+        ],
+    ),
+    made(
+        "everforest",
+        [
+            0x2d353b, 0xe2d5b8, 0x9da9a0, 0xa7c080, 0xe67e80, 0xe69875, 0xdbbc7f, 0xa7c080,
+            0x83c092, 0x7fbbb3, 0xd699b6,
+        ],
+    ),
+    made(
+        "everforest-light",
+        [
+            0xfdf6e3, 0x4a5760, 0x829181, 0x6f8500, 0xd8403c, 0xd9690f, 0xb98500, 0x6f8500,
+            0x2b8a63, 0x2f7fa8, 0xc0569b,
+        ],
+    ),
+    made(
+        "kanagawa",
+        [
+            0x1f1f28, 0xdcd7ba, 0x938aa9, 0x7e9cd8, 0xe46876, 0xffa066, 0xe6c384, 0x98bb6c,
+            0x7aa89f, 0x7e9cd8, 0x957fb8,
+        ],
+    ),
+    made(
+        "kanagawa-dragon",
+        [
+            0x181616, 0xc5c9c5, 0xa6a69c, 0x8ba4b0, 0xc4746e, 0xb6927b, 0xc4b28a, 0x8a9a7b,
+            0x8ea4a2, 0x8ba4b0, 0xa292a3,
+        ],
+    ),
+    made(
+        "kanagawa-lotus",
+        [
+            0xf2ecbc, 0x43436c, 0x716e61, 0x4d699b, 0xc84053, 0xcc6d00, 0x98740f, 0x5b7a35,
+            0x4e8ca2, 0x4d699b, 0xb35b79,
+        ],
+    ),
+    made(
+        "solarized",
+        [
+            0x002b36, 0xeee8d5, 0x93a1a1, 0x2aa198, 0xdc322f, 0xcb4b16, 0xb58900, 0x859900,
+            0x2aa198, 0x268bd2, 0x8c90dc,
+        ],
+    ),
+    made(
+        "solarized-light",
+        [
+            0xfdf6e3, 0x073642, 0x657b83, 0x268bd2, 0xdc322f, 0xcb4b16, 0xb58900, 0x748600,
+            0x23877f, 0x268bd2, 0x6c71c4,
+        ],
+    ),
+    made(
+        "dracula",
+        [
+            0x282a36, 0xf8f8f2, 0x8f9bc4, 0xbd93f9, 0xff5555, 0xffb86c, 0xf1fa8c, 0x50fa7b,
+            0x8be9fd, 0x6fa8ff, 0xff79c6,
+        ],
+    ),
+    made(
+        "dracula-alucard",
+        [
+            0xfffbeb, 0x1f1f1f, 0x6c664b, 0x644ac9, 0xcb3a2a, 0xa34d14, 0x846e15, 0x14710a,
+            0x036a96, 0x3a66c4, 0xa3144d,
+        ],
+    ),
+    made(
+        "one-dark",
+        [
+            0x282c34, 0xd7dae0, 0x8b93a3, 0x61afef, 0xe06c75, 0xd19a66, 0xe5c07b, 0x98c379,
+            0x56b6c2, 0x61afef, 0xc678dd,
+        ],
+    ),
+    made(
+        "one-light",
+        [
+            0xfafafa, 0x383a42, 0x7c7f88, 0x4078f2, 0xe45649, 0xc1700a, 0xb07a00, 0x50a14f,
+            0x0184bc, 0x4078f2, 0xa626a4,
+        ],
+    ),
+    made(
+        "quartz-smoky",
+        [
+            0x262120, 0xefe6e1, 0xa89a93, 0xe3b1a6, 0xe07a72, 0xe09a6a, 0xe6c07a, 0xa9b98a,
+            0x9fc2bd, 0x9db3cf, 0xc9a3c0,
+        ],
+    ),
+    made(
+        "quartz-amethyst",
+        [
+            0x221a30, 0xece4f7, 0xa598bd, 0xc79bf2, 0xf07a9c, 0xf0a07a, 0xeccb86, 0x9fd0a0,
+            0x8fd0dc, 0x93a8f5, 0xb683ea,
+        ],
+    ),
+    made(
+        "quartz-rose",
+        [
+            0xfbeff0, 0x4b3139, 0x8d6b76, 0xc2566f, 0xc03a4b, 0xbf6238, 0xa87511, 0x638048,
+            0x3b8488, 0x5374b8, 0x9a559f,
+        ],
+    ),
+    made(
+        "midnight",
+        [
+            0x000000, 0xe8ecf2, 0x8b95a5, 0x5cc8ff, 0xff5f6d, 0xff9a4d, 0xffd25e, 0x5fe08a,
+            0x4fe0d8, 0x5c9bff, 0xb48cff,
+        ],
+    ),
+    made(
+        "monokai",
+        [
+            0x232520, 0xf8f8f2, 0xa59f85, 0xa6e22e, 0xf92672, 0xfd971f, 0xe6db74, 0xa6e22e,
+            0x66d9ef, 0x78b9f0, 0xae81ff,
+        ],
+    ),
 ];
+
+/// Themes that belong together: the same colours for the dark and for the light, with one or more of either.
+pub struct Palette {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// The names of the presets, and what they're called beside each other.
+    pub dark: &'static [(&'static str, &'static str)],
+    pub light: &'static [(&'static str, &'static str)],
+}
+
+const fn palette(
+    id: &'static str,
+    name: &'static str,
+    dark: &'static [(&'static str, &'static str)],
+    light: &'static [(&'static str, &'static str)],
+) -> Palette {
+    Palette {
+        id,
+        name,
+        dark,
+        light,
+    }
+}
+
+#[rustfmt::skip]
+pub const PALETTES: &[Palette] = &[
+    palette("tau", "Tau", &[("tau", "Dark")], &[("tau-light", "Light")]),
+    palette("quartz", "Quartz", &[("quartz-smoky", "Smoky"), ("quartz-amethyst", "Amethyst")], &[("quartz-rose", "Rose")]),
+    palette("catppuccin", "Catppuccin", &[("catppuccin-mocha", "Mocha"), ("catppuccin-macchiato", "Macchiato"), ("catppuccin-frappe", "Frappé")], &[("catppuccin-latte", "Latte")]),
+    palette("rose-pine", "Rosé Pine", &[("rose-pine", "Main"), ("rose-pine-moon", "Moon")], &[("rose-pine-dawn", "Dawn")]),
+    palette("tokyo-night", "Tokyo Night", &[("tokyo-night", "Night"), ("tokyo-night-storm", "Storm"), ("tokyo-night-moon", "Moon")], &[("tokyo-night-day", "Day")]),
+    palette("nord", "Nord", &[("nord", "Dark")], &[("nord-light", "Light")]),
+    palette("gruvbox", "Gruvbox", &[("gruvbox", "Medium"), ("gruvbox-hard", "Hard")], &[("gruvbox-light", "Light")]),
+    palette("everforest", "Everforest", &[("everforest", "Dark")], &[("everforest-light", "Light")]),
+    palette("kanagawa", "Kanagawa", &[("kanagawa", "Wave"), ("kanagawa-dragon", "Dragon")], &[("kanagawa-lotus", "Lotus")]),
+    palette("solarized", "Solarized", &[("solarized", "Dark")], &[("solarized-light", "Light")]),
+    palette("dracula", "Dracula", &[("dracula", "Dracula")], &[("dracula-alucard", "Alucard")]),
+    palette("one", "One", &[("one-dark", "Dark")], &[("one-light", "Light")]),
+    palette("material", "Material", &[("material", "Dark")], &[("material-light", "Light")]),
+    palette("monokai", "Monokai", &[("monokai", "Dark")], &[]),
+    palette("midnight", "Midnight", &[("midnight", "Dark")], &[]),
+];
+
+impl Palette {
+    /// The one with a preset.
+    pub fn of(preset: &str) -> Option<&'static Self> {
+        PALETTES.iter().find(|palette| {
+            palette
+                .sides()
+                .into_iter()
+                .flatten()
+                .any(|(name, _)| *name == preset)
+        })
+    }
+
+    pub fn named(id: &str) -> Option<&'static Self> {
+        PALETTES.iter().find(|palette| palette.id == id)
+    }
+
+    /// The dark ones, and the light ones.
+    pub fn sides(&self) -> [&'static [(&'static str, &'static str)]; 2] {
+        [self.dark, self.light]
+    }
+
+    /// Only these can go by what's behind the bar.
+    pub fn has_both(&self) -> bool {
+        !self.dark.is_empty() && !self.light.is_empty()
+    }
+
+    /// Its first preset of a side, or of the other if it has none.
+    pub fn first(&self, light: bool) -> &'static str {
+        let sides = self.sides();
+        let side = sides[usize::from(light)];
+        side.first()
+            .or(sides[usize::from(!light)].first())
+            .expect("a palette has something")
+            .0
+    }
+
+    fn has(&self, light: bool, preset: &str) -> bool {
+        self.sides()[usize::from(light)]
+            .iter()
+            .any(|(name, _)| *name == preset)
+    }
+}
+
+/// Which presets are picked: the one that shows, and what was last picked of its palette for each side.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picked {
+    pub preset: String,
+    /// Dark and light. Empty is the palette's first.
+    pub last: [String; 2],
+}
+
+impl Picked {
+    fn palette(&self) -> &'static Palette {
+        Palette::of(&self.preset).expect("each preset is in a palette, as a test checks")
+    }
+
+    pub fn is_light(&self) -> bool {
+        self.palette().has(true, &self.preset)
+    }
+
+    /// The preset for something dark or light behind it, if there's one.
+    pub fn side(&self, light: bool) -> Option<&str> {
+        let palette = self.palette();
+        let last = &self.last[usize::from(light)];
+        if palette.has(light, &self.preset) {
+            Some(&self.preset)
+        } else if palette.has(light, last) {
+            Some(last)
+        } else {
+            palette.sides()[usize::from(light)]
+                .first()
+                .map(|(name, _)| *name)
+        }
+    }
+
+    /// Goes to another preset, and remembers the one before if it's of the same palette.
+    pub fn pick(&mut self, preset: &str) {
+        let light = self.is_light();
+        let before = std::mem::replace(&mut self.preset, preset.into());
+        self.last[usize::from(light)] = before;
+        let palette = self.palette();
+        for (light, last) in [false, true].into_iter().zip(&mut self.last) {
+            if !palette.has(light, last) {
+                last.clear();
+            }
+        }
+    }
+
+    /// Changes what the settings offer: a palette, a side, or which one of a side. None if there's no such thing.
+    pub fn change(&mut self, what: &str, value: &str) -> Option<()> {
+        match what {
+            "theme.preset" => {
+                Palette::of(value)?;
+                self.pick(value);
+            }
+            FAMILY => {
+                let new = Palette::named(value)?;
+                if new.id != self.palette().id {
+                    self.pick(new.first(self.is_light()));
+                }
+            }
+            SIDE => {
+                let light = match value {
+                    "light" => true,
+                    "dark" => false,
+                    _ => return None,
+                };
+                let to = self.side(light)?.to_owned();
+                self.pick(&to);
+            }
+            DARK | LIGHT => {
+                let light = what == LIGHT;
+                if !self.palette().has(light, value) {
+                    return None;
+                }
+                if self.is_light() == light {
+                    self.pick(value);
+                } else {
+                    self.last[usize::from(light)] = value.into();
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    /// What those are set to.
+    pub fn read(&self, what: &str) -> Option<&str> {
+        match what {
+            FAMILY => Some(self.palette().id),
+            SIDE => Some(if self.is_light() { "light" } else { "dark" }),
+            DARK | LIGHT => self.side(what == LIGHT),
+            _ => None,
+        }
+    }
+}
+
+/// What the settings offer in place of the presets themselves.
+pub const FAMILY: &str = "palette.family";
+pub const SIDE: &str = "palette.side";
+pub const DARK: &str = "palette.dark";
+pub const LIGHT: &str = "palette.light";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_preset_is_in_one_palette_and_on_its_side() {
+        let mut all = Vec::new();
+        for palette in PALETTES {
+            for (light, side) in [false, true].into_iter().zip(palette.sides()) {
+                for (name, _) in side {
+                    let theme = crate::color::theme(name).unwrap_or_else(|| panic!("{name}"));
+                    assert_eq!(theme.is_dark(), !light, "{name}");
+                    all.push(*name);
+                }
+            }
+        }
+        let mut names = PRESETS.map(|theme| theme.name).to_vec();
+        names.sort();
+        all.sort();
+        assert_eq!(all, names);
+    }
+
+    #[test]
+    fn what_was_picked_of_a_side_is_kept_while_the_palette_stays() {
+        let mut picked = Picked {
+            preset: "tau".into(),
+            last: Default::default(),
+        };
+        let mut change = |what, value| {
+            let done = picked.change(what, value).is_some();
+            (done, picked.preset.clone())
+        };
+        let to = |name: &str| (true, name.to_owned());
+        assert_eq!(change(FAMILY, "catppuccin"), to("catppuccin-mocha"));
+        assert_eq!(change(DARK, "catppuccin-frappe"), to("catppuccin-frappe"));
+        assert_eq!(change(SIDE, "light"), to("catppuccin-latte"));
+        assert_eq!(change(DARK, "catppuccin-macchiato"), to("catppuccin-latte"));
+        assert_eq!(change(SIDE, "dark"), to("catppuccin-macchiato"));
+        change(SIDE, "light");
+        // The side stays with another palette, if that has it.
+        assert_eq!(change(FAMILY, "rose-pine"), to("rose-pine-dawn"));
+        assert_eq!(change(FAMILY, "rose-pine"), to("rose-pine-dawn"));
+        assert_eq!(change(SIDE, "dark"), to("rose-pine"));
+        assert_eq!(change(SIDE, "light"), to("rose-pine-dawn"));
+        assert_eq!(change(FAMILY, "monokai"), to("monokai"));
+        for (what, value) in [(SIDE, "light"), (SIDE, "x"), (DARK, "nord"), (FAMILY, "x")] {
+            assert_eq!(change(what, value), (false, "monokai".into()));
+        }
+    }
+}

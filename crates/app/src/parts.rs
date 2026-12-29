@@ -12,7 +12,7 @@ use quartz_core::{
     graph::moved,
     lay::{CORNER, INNER, SMALL},
     panel::Rect,
-    presets::Theme,
+    presets::{Theme, mark},
     tray::PICTURE,
 };
 use quartz_gfx::{
@@ -407,6 +407,7 @@ impl Kit {
             Look::Strip => part.rect.width / 2.0,
             Look::Press { radius, .. } => radius,
             Look::Button { .. }
+            | Look::Dot { .. }
             | Look::Round { .. }
             | Look::Mark { .. }
             | Look::Bar { .. }
@@ -971,6 +972,22 @@ fn paint(kit: &Kit, root: &ContainerVisual, part: &Part) -> Result<Face> {
             kit.round(root, whole, radius, (theme.accent, 1.0))?;
             Face::Still
         }
+        Look::Dot { color, chosen } => {
+            let rgb = mark(&theme, *color);
+            if *chosen {
+                // A ring, with the ground between it and the disc.
+                kit.round(root, whole, radius, (theme.text, 1.0))?;
+                for (inset, rgb) in [(0.12, theme.surface()), (0.24, rgb)] {
+                    let by = inset * whole.width;
+                    let side = whole.width - 2.0 * by;
+                    let inner = Rect::new(by, by, side, side);
+                    kit.round(root, inner, side / 2.0, (rgb, 1.0))?;
+                }
+            } else {
+                kit.round(root, whole, radius, (rgb, 1.0))?;
+            }
+            Face::Still
+        }
         Look::Mark { text, size } => {
             kit.round(root, whole, radius, (theme.accent, 1.0))?;
             let ink = over(&theme, &[theme.accent], true);
@@ -1507,11 +1524,14 @@ mod tests {
                 end: today.number() * 86_400 + 60,
                 whole_day: false,
                 title: "Dentist".into(),
+                color: 0,
+                own: 0,
             };
             let agenda = calendar::Agenda {
                 entries: &[entry],
                 known: true,
                 trouble: Some("a.example: it can't be reached"),
+                own: None,
             };
             let before = dates.sheet(style, today, &Words, None);
             dates.turn(1, today);

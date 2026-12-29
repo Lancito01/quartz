@@ -23,7 +23,7 @@ use quartz_core::{
     limits::Ring,
     presets::Theme,
     settings::{
-        AdaptiveBy, Animations, BackgroundSpan, BarArt, Edge, Gradient, Item, LimitCount,
+        AdaptiveBy, Animations, Backdrop, BackgroundSpan, BarArt, Edge, Gradient, Item, LimitCount,
         MediaStyle, Settings, Skin,
     },
     tiling::{Spot, layouts::Size, map::map},
@@ -243,6 +243,7 @@ impl Bar {
             rem: 0.0,
             ambient: true,
             glass: None,
+            live: false,
         };
         let mut bar = Self {
             kit,
@@ -284,6 +285,7 @@ impl Bar {
             Edge::Bottom => self.kit.painter.px(SHADOW),
         };
         self.kit.glass = (settings.skin == Skin::Glass).then_some(settings.glass.tint);
+        self.kit.live = settings.glass.backdrop == Backdrop::Live;
         self.kit.rem = settings.theme.font_size * scale;
         self.kit.ambient = settings.performance.animations == Animations::All;
         self.kit.mover.animate = settings.performance.animations != Animations::None;

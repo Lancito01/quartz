@@ -7,6 +7,12 @@ impl App {
     pub(super) fn hints(&self) -> Vec<Hint> {
         let mut hints = self.windows_hints();
         hints.extend(self.sizes_hint());
+        let off = quartz_core::form::off(&self.settings);
+        hints.extend(off.into_iter().map(|(path, text)| Hint {
+            path,
+            text: text.into(),
+            off: true,
+        }));
         hints
     }
 
