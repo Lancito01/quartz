@@ -1,0 +1,107 @@
+<div align="center">
+<img src="assets/logo.svg" width="88" alt="">
+
+# Quartz
+
+A native bar for Windows 11: smooth glass, live colours and music, at about 20 MB of memory.
+
+[![Build and release](https://github.com/Lancito01/quartz/actions/workflows/release.yml/badge.svg)](https://github.com/Lancito01/quartz/actions/workflows/release.yml)
+[![Latest release](https://img.shields.io/github/v/release/Lancito01/quartz)](https://github.com/Lancito01/quartz/releases/latest)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+
+**[Download](https://github.com/Lancito01/quartz/releases/latest/download/quartz-setup.exe)** · [All releases](https://github.com/Lancito01/quartz/releases) · [Roadmap](PLAN.md)
+
+<img src="docs/bar-mocha.png" alt="The bar in a dark glass theme, with the clock, music, network, processor and memory">
+
+<img src="docs/bar-latte.png" alt="The same bar in a light glass theme">
+</div>
+
+Quartz is written from scratch in Rust and drawn by Windows' own compositor, with no browser engine inside. It sleeps when nothing happens. It works by itself, and with [GlazeWM](https://github.com/glzr-io/glazewm) it also shows workspaces and can tile windows for you.
+
+> [!NOTE]
+> Quartz is young and changes often. It's made and tested on one Windows 11 PC so far, so please [report](https://github.com/Lancito01/quartz/issues) what doesn't work on yours.
+
+## Screenshots
+
+| Clock panel | Sound | Processor |
+| --- | --- | --- |
+| <img src="docs/home.png" alt="Calendar, to-do, player, timers and focus"> | <img src="docs/volume.png" alt="Outputs and inputs with their levels"> | <img src="docs/system.png" alt="Processor graph, busiest programs and PC details"> |
+
+| Arrange the bar by dragging | Ten themes, or your own colours |
+| --- | --- |
+| <img src="docs/settings-sections.png" alt="The Sections page of the settings"> | <img src="docs/settings-themes.png" alt="The Appearance page of the settings"> |
+
+## What it does
+
+- **Sections you arrange yourself:** clock, music, volume, network, processor, memory, disk, battery, weather, keyboard layout, tray, AI limits, power and workspaces, in as many groups as you like, on every monitor.
+- **Panels:** a click opens more: calendar, to-do, timers and focus; every player with something to play; sound devices and their levels; network, system and power.
+- **Music:** cover art behind the title, a live equalizer that listens only to the app that's playing, and a clock and music section that can join into one.
+- **Looks:** solid or glass, ten colour presets or your own, rounded, attached or floating shapes. With adaptive theming, each group turns light or dark by what's behind it.
+- **GlazeWM:** workspaces with their windows, a map of the layout, and optional auto tiling.
+- **Out of the way:** click-through mode, a key to hide the bar, and one to move it between top and bottom.
+- **Settings with a live preview,** undo, import and export, usable by keyboard and screen reader.
+
+Anything that takes over a part of Windows is off until you turn it on: starting with Windows, reserving screen space, keys and tiling.
+
+## Install
+
+1. Get [`quartz-setup.exe`](https://github.com/Lancito01/quartz/releases/latest/download/quartz-setup.exe) and run it. It installs for your user only and needs no administrator.
+2. Start Quartz, then right-click the bar to open the settings.
+
+You need 64-bit Windows 11. The installer isn't signed yet, so SmartScreen may warn about it. Each release has a `SHA256SUMS.txt` to check the download against, and a plain `quartz.exe` if you'd rather not install anything.
+
+Uninstall it from Windows' settings. If you connected Claude Code to the AI limits section, disconnect it in Quartz first. Your settings stay in `%USERPROFILE%\.quartz`; delete that folder to remove them too.
+
+## Use
+
+| On a section | Does |
+| --- | --- |
+| Left click | Opens its panel |
+| Middle click | Does something quick: mutes, plays or pauses, switches units |
+| Right click | Opens its settings |
+| Wheel | Changes the volume, the player or the workspace |
+
+Keys are all unset at first. Set them in Settings > Keys.
+
+`quartz.exe` also takes commands, for scripts and other programs. The installer puts it in `%LOCALAPPDATA%\Programs\Quartz` and doesn't add that to `PATH`:
+
+```powershell
+quartz settings                 # open the settings
+quartz hide                     # and: quartz show
+quartz click-through toggle
+quartz timer 5m Tea
+quartz theme catppuccin-mocha
+quartz set bar.direction bottom
+```
+
+## Privacy
+
+Quartz has no telemetry. It only goes online for what you turn on: weather ([Open-Meteo](https://open-meteo.com), and geojs.io if you let it find your place by IP address), calendars you add by address, and your own address for AI limits. That section otherwise reads only files that Claude and Codex already keep on your PC.
+
+## Build
+
+With [Rust](https://rustup.rs) and the Visual Studio C++ build tools:
+
+```powershell
+cargo build --release -p quartz
+cargo test -p quartz-core
+```
+
+The program is then `target\release\quartz.exe`. The tests of the other crates need a real desktop and show bars on it for a few minutes. For the installer, run [Inno Setup](https://jrsoftware.org/isinfo.php) on `installer\quartz.iss`.
+
+| Crate | What's in it |
+| --- | --- |
+| `core` | Settings, themes, layout and tiling: everything that can be decided without Windows |
+| `platform` | What Windows and GlazeWM say: media, sound, network, windows |
+| `gfx` | The compositor: glass, effects, movement and text |
+| `app` | `quartz.exe` itself |
+
+Every merge to `main` is built, tested and published as a release by [GitHub Actions](.github/workflows/release.yml).
+
+## Thanks
+
+To [neosoft-zebar](https://github.com/blaiyz/neosoft-zebar) by blaiyz, [Zebar and GlazeWM](https://github.com/glzr-io) by glzr.io, and [Smooth](https://github.com/fursonek/smooth) by fursonek, whose ideas Quartz is built on. [NOTICE.md](NOTICE.md) says what comes from where.
+
+## License
+
+[GPL-3.0](LICENSE)

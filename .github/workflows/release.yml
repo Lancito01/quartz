@@ -1,0 +1,88 @@
+# Checks and builds every pull request. Each merge to main also becomes a release with the installer: 0.1.<number of the run>.
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      # The others need a real desktop, with sound, players and monitors.
+      - run: cargo test --locked -p quartz-core
+
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: Set the version
+        id: version
+        shell: pwsh
+        run: |
+          $base = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "(\d+\.\d+)\.\d+"').Groups[1].Value
+          if (-not $base) { throw 'no version in Cargo.toml' }
+          $version = "$base.$env:GITHUB_RUN_NUMBER"
+          (Get-Content Cargo.toml -Raw) -replace '(?m)^version = "\d+\.\d+\.\d+"', "version = `"$version`"" | Set-Content Cargo.toml -NoNewline
+          "version=$version" >> $env:GITHUB_OUTPUT
+      - run: cargo build --release -p quartz
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=${{ steps.version.outputs.version }}" installer\quartz.iss
+          if ($LASTEXITCODE) { throw 'the installer failed' }
+          Copy-Item target\release\quartz.exe target\installer\quartz.exe
+      - name: Install and uninstall it
+        shell: pwsh
+        run: |
+          $app = "$env:LOCALAPPDATA\Programs\Quartz"
+          $setup = Start-Process target\installer\quartz-setup.exe '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($setup.ExitCode) { throw "setup ended with $($setup.ExitCode)" }
+          $version = (Get-Item "$app\quartz.exe").VersionInfo.ProductVersion
+          if ($version -notlike '${{ steps.version.outputs.version }}*') { throw "installed version is $version" }
+          Start-Process "$app\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+          foreach ($try in 1..20) { if (-not (Test-Path "$app\quartz.exe")) { return }; Start-Sleep -Milliseconds 500 }
+          throw 'quartz.exe is still there'
+      - name: Write the checksums
+        shell: pwsh
+        working-directory: target/installer
+        run: Get-FileHash quartz-setup.exe, quartz.exe | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: quartz-${{ steps.version.outputs.version }}
+          path: target/installer/*
+          if-no-files-found: error
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+  release:
+    if: github.event_name == 'push'
+    needs: [test, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: quartz-${{ needs.build.outputs.version }}
+          path: files
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: gh release create "v$VERSION" files/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Quartz $VERSION" --generate-notes

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- A window with the bar's three islands at the bottom. Even numbers land on whole pixels at 16. -->
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff9a2e"/><stop offset="1" stop-color="#f04a12"/></linearGradient>
+  </defs>
+  <rect x="2" y="2" width="28" height="28" rx="7" fill="url(#body)"/>
+  <rect x="6" y="22" width="4" height="4" rx="2" fill="#ffffff"/>
+  <rect x="12" y="22" width="8" height="4" rx="2" fill="#ffffff"/>
+  <rect x="22" y="22" width="4" height="4" rx="2" fill="#ffffff"/>
+</svg>

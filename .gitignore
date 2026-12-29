@@ -1,0 +1,6 @@
+/target
+*.log
+# Working notes, kept to this PC.
+/CLAUDE.md
+/HANDOFF.md
+/IDEAS.md

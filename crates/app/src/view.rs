@@ -1,0 +1,702 @@
+//! The parts on the islands. Each keeps what it shows, and only touches the compositor for what's different.
+
+use quartz_core::{
+    color::{Rgb, is_steady},
+    layout::Span,
+    presets::Theme,
+    settings::WorkspaceStyle,
+};
+use quartz_gfx::{
+    color, effects,
+    moves::{Mover, OPACITY, Sprung, X},
+    paint::{Icon, Painter},
+};
+use windows::UI::Composition::{
+    CompositionBrush, CompositionColorBrush, CompositionPropertySet, ContainerVisual, SpriteVisual,
+    Visual, VisualCollection,
+};
+use windows_core::{Interface, Result, h};
+use windows_numerics::{Vector2, Vector3};
+
+/// What the parts need to draw themselves.
+pub struct Kit {
+    pub mover: Mover,
+    pub painter: Painter,
+    pub theme: Theme,
+    /// The height of the bar, in screen pixels.
+    pub height: f32,
+    /// The font size, which everything is sized by, in screen pixels.
+    pub rem: f32,
+    /// Whether things move by themselves, and not only when someone does something.
+    pub ambient: bool,
+    /// The tint of the glass, if it's that. Anything can be behind the bar's own text then.
+    pub glass: Option<f32>,
+}
+
+impl Kit {
+    /// A brush that shows `shape` in whichever of a dark and a light colour reads over what's behind it. The compositor looks
+    /// at that itself, so it's right at every moment, over a turning cover or a window that moves behind the glass. That
+    /// costs it a copy and a blur for each shape at every frame, so it's only for what's `covered`, and for glass so clear
+    /// that it matters. On solid islands it's `shape` itself.
+    pub fn readable(&self, shape: &CompositionBrush, covered: bool) -> Result<CompositionBrush> {
+        if !covered && self.glass.is_none() {
+            return Ok(shape.clone());
+        }
+        let theme = self.theme;
+        let (black, white) = (Rgb(0), Rgb(0xffffff));
+        let (dark, light) = if theme.is_dark() {
+            (theme.bg.mix(black, 0.6), theme.text.mix(white, 0.5))
+        } else {
+            (theme.text.mix(black, 0.5), white)
+        };
+        if !covered && self.glass.is_some_and(|tint| is_steady(&theme, tint)) {
+            let ink = if theme.is_dark() { light } else { dark };
+            let compositor = &self.mover.compositor;
+            let brush = compositor.CreateMaskBrush()?;
+            brush.SetSource(&compositor.CreateColorBrushWithColor(color(ink, 1.0))?)?;
+            brush.SetMask(shape)?;
+            return brush.cast();
+        }
+        let behind = effects::over(effects::fill(theme.bg)?, effects::input("behind")?)?;
+        let soft = effects::blur(behind, 1.5 * self.painter.scale)?;
+        let effect = effects::mask(
+            effects::readable(soft, dark, light)?,
+            effects::input("shape")?,
+        )?;
+        let compositor = &self.mover.compositor;
+        effects::brush(
+            compositor,
+            &effect,
+            &[
+                ("behind", &compositor.CreateBackdropBrush()?.cast()?),
+                ("shape", shape),
+            ],
+        )?
+        .cast()
+    }
+}
+
+pub const FADE: f64 = 0.2;
+
+pub fn place(visual: &Visual, x: f32, y: f32, width: f32, height: f32) -> Result<()> {
+    visual.SetOffset(Vector3 { X: x, Y: y, Z: 0.0 })?;
+    visual.SetSize(Vector2 {
+        X: width,
+        Y: height,
+    })
+}
+
+/// Visuals that are fading out, to be taken away once they have.
+#[derive(Default)]
+pub struct Leaving(Vec<(f64, VisualCollection, Visual)>);
+
+impl Leaving {
+    pub fn add(&mut self, from: &ContainerVisual, visual: Visual, mover: &Mover) -> Result<()> {
+        self.add_in(FADE, from, visual, mover)
+    }
+
+    pub fn add_in(
+        &mut self,
+        seconds: f64,
+        from: &ContainerVisual,
+        visual: Visual,
+        mover: &Mover,
+    ) -> Result<()> {
+        if mover.at_once {
+            return from.Children()?.Remove(&visual);
+        }
+        mover.ease(&visual.cast()?, OPACITY, 0.0, seconds)?;
+        self.0
+            .push((mover.now() + FADE + 0.05, from.Children()?, visual));
+        Ok(())
+    }
+
+    /// Takes something away later that's being covered, without fading it, so that nothing shows through meanwhile.
+    pub fn cover(&mut self, from: &ContainerVisual, visual: Visual, mover: &Mover) -> Result<()> {
+        if mover.at_once {
+            return from.Children()?.Remove(&visual);
+        }
+        self.stay(FADE, from, visual, mover)
+    }
+
+    /// Takes something away once it's over by itself, after this many seconds.
+    pub fn stay(
+        &mut self,
+        seconds: f64,
+        from: &ContainerVisual,
+        visual: Visual,
+        mover: &Mover,
+    ) -> Result<()> {
+        self.0
+            .push((mover.now() + seconds + 0.05, from.Children()?, visual));
+        Ok(())
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn clean(&mut self, now: f64) {
+        self.0.retain(|(until, from, visual)| {
+            let stays = *until > now;
+            if !stays {
+                _ = from.Remove(visual);
+            }
+            stays
+        });
+    }
+}
+
+pub fn arrive(visual: &Visual, mover: &Mover) -> Result<()> {
+    visual.SetOpacity(0.0)?;
+    mover.ease(&visual.cast()?, OPACITY, 1.0, FADE)
+}
+
+/// A shape with round ends whose size is on springs, in the middle of its parent's height.
+struct Pill {
+    visual: SpriteVisual,
+    brush: CompositionColorBrush,
+    color: Rgb,
+    width: Sprung,
+    height: Sprung,
+}
+
+impl Pill {
+    fn new(kit: &Kit, width: f32, height: f32, rgb: Rgb, radius: Option<f32>) -> Result<Self> {
+        let compositor = &kit.mover.compositor;
+        let visual = compositor.CreateSpriteVisual()?;
+        let brush = compositor.CreateColorBrushWithColor(color(rgb, 1.0))?;
+        visual.SetBrush(&brush)?;
+        let shape = compositor.CreateRoundedRectangleGeometry()?;
+        visual.SetClip(&compositor.CreateGeometricClipWithGeometry(&shape)?)?;
+        let size: CompositionPropertySet = compositor.CreatePropertySet()?;
+        size.InsertScalar(h!("W"), width)?;
+        size.InsertScalar(h!("H"), height)?;
+        let to = [(h!("s"), &size.cast()?)];
+        let (object, shape) = (visual.cast()?, shape.cast()?);
+        let bind =
+            |object, property, expression: &str| kit.mover.bind(object, property, expression, &to);
+        bind(&object, h!("Size"), "Vector2(s.W, s.H)")?;
+        bind(
+            &object,
+            h!("Offset.Y"),
+            &format!("({:.1} - s.H) / 2", kit.height),
+        )?;
+        bind(&shape, h!("Size"), "Vector2(s.W, s.H)")?;
+        let corner = radius.map_or("s.H / 2".into(), |radius| {
+            format!("Min({radius:.1}, s.H / 2)")
+        });
+        bind(
+            &shape,
+            h!("CornerRadius"),
+            &format!("Vector2({corner}, {corner})"),
+        )?;
+        let width = Sprung::new(size.cast()?, h!("W"), width, &kit.mover)?;
+        let height = Sprung::new(size.cast()?, h!("H"), height, &kit.mover)?;
+        Ok(Self {
+            visual,
+            brush,
+            color: rgb,
+            width,
+            height,
+        })
+    }
+
+    fn paint(&mut self, rgb: Rgb) -> Result<()> {
+        if rgb != self.color {
+            self.color = rgb;
+            self.brush.SetColor(color(rgb, 1.0))?;
+        }
+        Ok(())
+    }
+}
+
+/// How one workspace should look.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceLook {
+    pub id: String,
+    pub label: String,
+    pub place: Span,
+    pub color: Rgb,
+    pub current: bool,
+    pub hovered: bool,
+    pub dim: bool,
+}
+
+struct WorkspaceView {
+    look: WorkspaceLook,
+    root: ContainerVisual,
+    x: Sprung,
+    /// The middle of its place, which the shape and the name are around.
+    middle: Sprung,
+    pill: Pill,
+    label: SpriteVisual,
+    label_width: f32,
+}
+
+/// The row of workspaces, in any of neosoft's four styles.
+pub struct Workspaces {
+    root: ContainerVisual,
+    style: WorkspaceStyle,
+    views: Vec<WorkspaceView>,
+    /// The ring of `keys` and the bead of `track`.
+    marker: Option<(Pill, Sprung)>,
+    /// The inside of the ring.
+    hole: Option<(Pill, Sprung)>,
+    groove: Option<Pill>,
+}
+
+impl Workspaces {
+    pub fn new(kit: &Kit, style: WorkspaceStyle, into: &ContainerVisual) -> Result<Self> {
+        let root = kit.mover.compositor.CreateContainerVisual()?;
+        into.Children()?.InsertAtTop(&root)?;
+        Ok(Self {
+            root,
+            style,
+            views: Vec::new(),
+            marker: None,
+            hole: None,
+            groove: None,
+        })
+    }
+
+    /// Size and colour of the shape, and the name's colour if it shows.
+    fn shape(&self, kit: &Kit, look: &WorkspaceLook) -> (f32, f32, Rgb, Option<Rgb>) {
+        let (bg, tall) = (
+            kit.theme.bg,
+            kit.painter.px(1.7 * kit.rem / kit.painter.scale),
+        );
+        let tint = |part| bg.mix(look.color, part);
+        let width = look.place.width;
+        match self.style {
+            WorkspaceStyle::Keys => (
+                width,
+                tall,
+                tint(if look.hovered { 0.34 } else { 0.24 }),
+                Some(look.color),
+            ),
+            WorkspaceStyle::Track => {
+                // The bead lies under the current one, whose own shape is nothing.
+                let rgb = kit.theme.surface().mix(
+                    look.color,
+                    if look.hovered && !look.current {
+                        0.16
+                    } else {
+                        0.0
+                    },
+                );
+                let shown = if look.hovered && !look.current {
+                    tall
+                } else {
+                    0.0
+                };
+                (
+                    width,
+                    shown,
+                    rgb,
+                    Some(if look.current { bg } else { look.color }),
+                )
+            }
+            WorkspaceStyle::String if look.current => (width, tall, look.color, Some(bg)),
+            WorkspaceStyle::String if look.hovered => (0.0, 0.0, look.color, Some(look.color)),
+            WorkspaceStyle::String => (0.65 * kit.rem, 0.65 * kit.rem, look.color, None),
+            WorkspaceStyle::Solid if look.current => (width, tall, look.color, Some(bg)),
+            WorkspaceStyle::Solid => (
+                width,
+                tall,
+                tint(if look.hovered { 0.32 } else { 0.2 }),
+                Some(look.color),
+            ),
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        kit: &Kit,
+        looks: Vec<WorkspaceLook>,
+        leaving: &mut Leaving,
+    ) -> Result<()> {
+        let mover = &kit.mover;
+        self.mark(kit, &looks)?;
+        let mut before = std::mem::take(&mut self.views);
+        for look in looks {
+            let view = match before.iter().position(|view| view.look.id == look.id) {
+                Some(index) => {
+                    let mut view = before.swap_remove(index);
+                    if view.look != look {
+                        self.change(kit, &mut view, look)?;
+                    }
+                    view
+                }
+                None => self.create(kit, look)?,
+            };
+            self.views.push(view);
+        }
+        for gone in before {
+            leaving.add(&self.root, gone.root.cast()?, mover)?;
+        }
+        Ok(())
+    }
+
+    fn create(&self, kit: &Kit, look: WorkspaceLook) -> Result<WorkspaceView> {
+        let mover = &kit.mover;
+        let compositor = &mover.compositor;
+        let root = compositor.CreateContainerVisual()?;
+        root.SetSize(Vector2 {
+            X: 0.0,
+            Y: kit.height,
+        })?;
+        let (width, height, rgb, name) = self.shape(kit, &look);
+        let radius = (self.style == WorkspaceStyle::Keys).then_some(0.8 * kit.rem);
+        let pill = Pill::new(kit, width, height, rgb, radius)?;
+        let set = compositor.CreatePropertySet()?;
+        set.InsertScalar(h!("Middle"), look.place.width / 2.0)?;
+        mover.bind(
+            &pill.visual.cast()?,
+            X,
+            "p.Middle - this.Target.Size.X / 2",
+            &[(h!("p"), &set.cast()?)],
+        )?;
+        let label = compositor.CreateSpriteVisual()?;
+        mover.bind(
+            &label.cast()?,
+            X,
+            "Floor(p.Middle - this.Target.Size.X / 2 + 0.5)",
+            &[(h!("p"), &set.cast()?)],
+        )?;
+        root.Children()?.InsertAtTop(&pill.visual)?;
+        root.Children()?.InsertAtTop(&label)?;
+        self.root.Children()?.InsertAtTop(&root)?;
+
+        let mut view = WorkspaceView {
+            x: Sprung::new(root.cast()?, X, look.place.x, mover)?,
+            middle: Sprung::new(set.cast()?, h!("Middle"), look.place.width / 2.0, mover)?,
+            look,
+            root,
+            pill,
+            label,
+            label_width: 0.0,
+        };
+        Self::name(kit, &mut view, name)?;
+        view.root.SetOpacity(0.0)?;
+        mover.ease(
+            &view.root.cast()?,
+            OPACITY,
+            if view.look.dim { 0.55 } else { 1.0 },
+            FADE,
+        )?;
+        Ok(view)
+    }
+
+    fn change(&self, kit: &Kit, view: &mut WorkspaceView, look: WorkspaceLook) -> Result<()> {
+        let mover = &kit.mover;
+        let (width, height, rgb, name) = self.shape(kit, &look);
+        let (_, _, _, name_before) = self.shape(kit, &view.look);
+        let before = std::mem::replace(&mut view.look, look);
+        view.x.go(view.look.place.x, mover)?;
+        view.middle.go(view.look.place.width / 2.0, mover)?;
+        view.pill.width.go(width, mover)?;
+        view.pill.height.go(height, mover)?;
+        view.pill.paint(rgb)?;
+        if name != name_before
+            || before.label != view.look.label
+            || before.current != view.look.current
+        {
+            Self::name(kit, view, name)?;
+        }
+        if before.dim != view.look.dim {
+            mover.ease(
+                &view.root.cast()?,
+                OPACITY,
+                if view.look.dim { 0.55 } else { 1.0 },
+                FADE,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn name(kit: &Kit, view: &mut WorkspaceView, rgb: Option<Rgb>) -> Result<()> {
+        if let Some(rgb) = rgb {
+            let text = kit.painter.text(
+                &view.look.label,
+                kit.rem / kit.painter.scale,
+                view.look.current,
+            )?;
+            view.label.SetBrush(&kit.painter.text_brush(&text, rgb)?)?;
+            view.label.SetSize(Vector2 {
+                X: text.width,
+                Y: text.height,
+            })?;
+            let y = ((kit.height - text.height) / 2.0).round();
+            kit.mover
+                .ease(&view.label.cast()?, h!("Offset.Y"), y, 0.001)?;
+            view.label_width = text.width;
+        }
+        kit.mover.ease(
+            &view.label.cast()?,
+            OPACITY,
+            if rgb.is_some() { 1.0 } else { 0.0 },
+            FADE,
+        )
+    }
+
+    /// The ring or bead at the current one, and the groove under all of them.
+    fn mark(&mut self, kit: &Kit, looks: &[WorkspaceLook]) -> Result<()> {
+        let mover = &kit.mover;
+        let (Some(first), Some(last)) = (looks.first(), looks.last()) else {
+            return Ok(());
+        };
+        if self.style == WorkspaceStyle::Track {
+            let (x, width) = (
+                first.place.x - 0.15 * kit.rem,
+                last.place.end() - first.place.x + 0.3 * kit.rem,
+            );
+            match &mut self.groove {
+                Some(groove) => groove.width.go(width, mover)?,
+                None => {
+                    let groove = Pill::new(kit, width, 2.0 * kit.rem, kit.theme.surface(), None)?;
+                    mover.ease(&groove.visual.cast()?, X, x, 0.001)?;
+                    self.root.Children()?.InsertAtBottom(&groove.visual)?;
+                    self.groove = Some(groove);
+                }
+            }
+        }
+        let Some(current) = looks.iter().find(|look| look.current) else {
+            return Ok(());
+        };
+        let ring = 0.22 * kit.rem;
+        let line = kit.painter.px(0.125 * kit.rem / kit.painter.scale).max(1.0);
+        let (out, height, radius) = match self.style {
+            WorkspaceStyle::Keys => (ring, 2.15 * kit.rem, Some(kit.rem)),
+            WorkspaceStyle::Track => (0.0, 1.7 * kit.rem, None),
+            _ => return Ok(()),
+        };
+        let put = |slot: &mut Option<(Pill, Sprung)>,
+                   out: f32,
+                   height: f32,
+                   rgb: Rgb,
+                   radius: Option<f32>|
+         -> Result<()> {
+            let (x, width) = (current.place.x - out, current.place.width + 2.0 * out);
+            if let Some((pill, at)) = slot {
+                at.go(x, mover)?;
+                pill.width.go(width, mover)?;
+                return pill.paint(rgb);
+            }
+            let pill = Pill::new(kit, width, height, rgb, radius)?;
+            let at = Sprung::new(pill.visual.cast()?, X, x, mover)?;
+            match &self.groove {
+                Some(groove) => self
+                    .root
+                    .Children()?
+                    .InsertAbove(&pill.visual, &groove.visual)?,
+                None => self.root.Children()?.InsertAtTop(&pill.visual)?,
+            }
+            *slot = Some((pill, at));
+            Ok(())
+        };
+        put(&mut self.marker, out, height, current.color, radius)?;
+        if self.style == WorkspaceStyle::Keys {
+            put(
+                &mut self.hole,
+                out - line,
+                height - 2.0 * line,
+                kit.theme.bg,
+                radius.map(|r| r - line),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// One line of text.
+pub struct Label {
+    visual: SpriteVisual,
+    shown: String,
+    /// Whether a cover is behind it.
+    covered: bool,
+}
+
+impl Label {
+    pub fn new(kit: &Kit, into: &ContainerVisual) -> Result<Self> {
+        let visual = kit.mover.compositor.CreateSpriteVisual()?;
+        into.Children()?.InsertAtTop(&visual)?;
+        Ok(Self {
+            visual,
+            shown: String::new(),
+            covered: false,
+        })
+    }
+
+    /// Whether it's to be read over a cover, as of the next time it's written. Gives whether that's different.
+    pub fn covered(&mut self, covered: bool) -> bool {
+        let other = covered != self.covered;
+        if other {
+            self.covered = covered;
+            self.shown.clear();
+        }
+        other
+    }
+
+    pub fn update(&mut self, kit: &Kit, text: &str, x: f32) -> Result<()> {
+        self.write(kit, text, x, kit.theme.text, false)
+    }
+
+    /// In a colour of the theme. Over glass it's whatever can be read there.
+    pub fn write(&mut self, kit: &Kit, text: &str, x: f32, rgb: Rgb, bold: bool) -> Result<()> {
+        if text != self.shown {
+            let laid = kit.painter.text(text, kit.rem / kit.painter.scale, bold)?;
+            let brush = kit.painter.text_brush(&laid, rgb)?;
+            self.visual.SetBrush(&kit.readable(&brush, self.covered)?)?;
+            place(
+                &self.visual.cast()?,
+                x.round(),
+                ((kit.height - laid.height) / 2.0).round(),
+                laid.width,
+                laid.height,
+            )?;
+            text.clone_into(&mut self.shown);
+        }
+        Ok(())
+    }
+}
+
+/// The weather: a picture of the sky, and how warm it is.
+pub struct Sky {
+    icon: SpriteVisual,
+    look: Option<SkyLook>,
+    label: Label,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SkyLook {
+    pub icon: Icon,
+    pub text: String,
+}
+
+impl Sky {
+    const ICON: f32 = 1.6;
+    const GAP: f32 = 0.35;
+
+    /// How wide it is with a text of this width, all at one scaling.
+    pub fn width(rem: f32, text: f32) -> f32 {
+        (Self::ICON + Self::GAP) * rem + text
+    }
+
+    pub fn new(kit: &Kit, into: &ContainerVisual) -> Result<Self> {
+        let icon = kit.mover.compositor.CreateSpriteVisual()?;
+        into.Children()?.InsertAtTop(&icon)?;
+        Ok(Self {
+            icon,
+            look: None,
+            label: Label::new(kit, into)?,
+        })
+    }
+
+    pub fn update(&mut self, kit: &Kit, look: SkyLook) -> Result<()> {
+        if self.look.as_ref().map(|look| look.icon) != Some(look.icon) {
+            let size = (Self::ICON * kit.rem).round();
+            let surface = kit.painter.surface(size, size, |canvas| {
+                canvas.icon(look.icon, 0.0, 0.0, size, kit.theme.weather)
+            })?;
+            self.icon.SetBrush(&kit.painter.brush(&surface)?)?;
+            let y = ((kit.height - size) / 2.0).round();
+            place(&self.icon.cast()?, 0.0, y, size, size)?;
+        }
+        let x = Self::width(kit.rem, 0.0);
+        self.label
+            .write(kit, &look.text, x, kit.theme.weather, false)?;
+        self.look = Some(look);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use quartz_core::{presets::PRESETS, weather::Sky as Kind};
+    use windows::{
+        UI::Composition::Compositor,
+        Win32::System::WinRT::{
+            CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT,
+            DispatcherQueueOptions,
+        },
+    };
+
+    /// Runs something with the first themes, in turns on glass and not. Nothing of it is on the screen.
+    pub fn with_kits(themes: usize, run: impl Fn(&Kit, &ContainerVisual, &mut Leaving)) {
+        let options = DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_NONE,
+        };
+        let _queue = unsafe { CreateDispatcherQueueController(options) }.unwrap();
+        let mover = Mover::new(Compositor::new().unwrap());
+        let root = mover.compositor.CreateContainerVisual().unwrap();
+        let mut leaving = Leaving::default();
+        let glass = [false, true].into_iter().cycle();
+        for (theme, glass) in PRESETS.iter().take(themes).zip(glass) {
+            let kit = Kit {
+                mover: mover.clone(),
+                painter: Painter::new(&mover.compositor, 1.25).unwrap(),
+                theme: *theme,
+                height: 50.0,
+                rem: 17.5,
+                ambient: true,
+                glass: glass.then_some(0.25),
+            };
+            run(&kit, &root, &mut leaving);
+            // As the program does after every message. Thousands of visuals left there take seconds to drop.
+            leaving.clean(f64::MAX);
+            root.Children().unwrap().RemoveAll().unwrap();
+        }
+    }
+
+    /// Everything a part can look like is built and changed here, so that the tests on the screen don't have to.
+    #[test]
+    fn parts_change_between_all_their_looks() {
+        with_kits(PRESETS.len(), |kit, root, leaving| {
+            for style in WorkspaceStyle::ALL {
+                let mut row = Workspaces::new(kit, *style, root).unwrap();
+                for (names, current) in [
+                    (&["1", "3"][..], 1),
+                    (&["1", "2", "web"], 0),
+                    (&["2"], 0),
+                    (&[], 0),
+                ] {
+                    let looks = names.iter().enumerate().map(|(index, name)| WorkspaceLook {
+                        id: (*name).into(),
+                        label: (*name).into(),
+                        place: Span {
+                            x: 40.0 * index as f32,
+                            width: 35.0,
+                        },
+                        color: kit.theme.workspace(name, index),
+                        current: index == current,
+                        hovered: index == 1,
+                        dim: index == 2,
+                    });
+                    row.update(kit, looks.collect(), leaving).unwrap();
+                    assert_eq!(row.views.len(), names.len());
+                }
+            }
+            let mut sky = Sky::new(kit, root).unwrap();
+            for kind in [
+                Kind::Clear,
+                Kind::Cloudy,
+                Kind::LightRain,
+                Kind::HeavyRain,
+                Kind::Snow,
+                Kind::Thunder,
+            ] {
+                for day in [true, false] {
+                    let look = SkyLook {
+                        icon: Icon::Weather(kind, day),
+                        text: format!("{day}"),
+                    };
+                    sky.update(kit, look).unwrap();
+                }
+            }
+        });
+    }
+}

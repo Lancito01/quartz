@@ -1,0 +1,197 @@
+//! A flat rounded shape that can slide and stretch along a line.
+
+use crate::moves::{Mover, Sprung, X, start, time};
+use windows::UI::{
+    Color,
+    Composition::{
+        CompositionColorBrush, CompositionEllipseGeometry, CompositionPropertySet,
+        CompositionStrokeCap, ContainerVisual, ShapeVisual, SpriteVisual,
+    },
+};
+use windows_core::{Interface, Result, h};
+use windows_numerics::{Vector2, Vector3};
+
+pub struct Round {
+    pub visual: SpriteVisual,
+    brush: CompositionColorBrush,
+    color: Color,
+    x: Sprung,
+    width: Sprung,
+}
+
+impl Round {
+    pub fn new(
+        mover: &Mover,
+        into: &ContainerVisual,
+        (x, y): (f32, f32),
+        (width, height): (f32, f32),
+        radius: f32,
+        color: Color,
+    ) -> Result<Self> {
+        let compositor = &mover.compositor;
+        let visual = compositor.CreateSpriteVisual()?;
+        visual.SetOffset(Vector3 { X: x, Y: y, Z: 0.0 })?;
+        visual.SetSize(Vector2 {
+            X: width,
+            Y: height,
+        })?;
+        let brush = compositor.CreateColorBrushWithColor(color)?;
+        visual.SetBrush(&brush)?;
+        let radius = radius.min(height / 2.0);
+        let corner = Vector2 {
+            X: radius,
+            Y: radius,
+        };
+        let clip = compositor.CreateRectangleClipWithSidesAndRadius(
+            0.0, 0.0, width, height, corner, corner, corner, corner,
+        )?;
+        visual.SetClip(&clip)?;
+        let shape: CompositionPropertySet = compositor.CreatePropertySet()?;
+        shape.InsertScalar(h!("W"), width)?;
+        let to = [(h!("s"), &shape.cast()?)];
+        mover.bind(&visual.cast()?, h!("Size.X"), "s.W", &to)?;
+        mover.bind(&clip.cast()?, h!("Right"), "s.W", &to)?;
+        into.Children()?.InsertAtTop(&visual)?;
+        let x = Sprung::new(visual.cast()?, X, x, mover)?;
+        let width = Sprung::new(shape.cast()?, h!("W"), width, mover)?;
+        Ok(Self {
+            visual,
+            brush,
+            color,
+            x,
+            width,
+        })
+    }
+
+    pub fn go(&mut self, x: f32, width: f32, mover: &Mover) -> Result<()> {
+        self.x.go(x, mover)?;
+        self.width.go(width, mover)
+    }
+
+    /// Where it is, or is going.
+    pub fn x(&self) -> f32 {
+        self.x.target()
+    }
+
+    /// How wide it is, or is going to be.
+    pub fn wide(&self) -> f32 {
+        self.width.target()
+    }
+
+    pub fn is_seen(&self) -> bool {
+        self.color.A > 0
+    }
+
+    /// At the same place, but wider or narrower.
+    pub fn stretch(&mut self, width: f32, mover: &Mover) -> Result<()> {
+        self.width.go(width, mover)
+    }
+
+    /// To another place at the same width, at once for something that's held.
+    pub fn slide(&mut self, x: f32, now: bool, mover: &Mover) -> Result<()> {
+        if now {
+            self.x.jump(x, mover)
+        } else {
+            self.x.go(x, mover)
+        }
+    }
+
+    /// Makes it bigger for a while, around its middle.
+    pub fn swell(&self, size: f32, height: f32, mover: &Mover) -> Result<()> {
+        self.visual.SetCenterPoint(Vector3 {
+            X: self.width.target() / 2.0,
+            Y: height / 2.0,
+            Z: 0.0,
+        })?;
+        mover.ease(&self.visual.cast()?, h!("Scale.X"), size, 0.18)?;
+        mover.ease(&self.visual.cast()?, h!("Scale.Y"), size, 0.18)
+    }
+
+    pub fn paint(&mut self, color: Color, mover: &Mover) -> Result<()> {
+        if color == self.color {
+            return Ok(());
+        }
+        self.color = color;
+        let animation = mover.compositor.CreateColorKeyFrameAnimation()?;
+        animation.InsertKeyFrame(1.0, color)?;
+        animation.SetDuration(time(if mover.animate { 0.15 } else { 0.001 }))?;
+        start(&self.brush.cast()?, h!("Color"), &animation)
+    }
+}
+
+/// A ring that fills up clockwise from the top.
+pub struct Ring {
+    pub visual: ShapeVisual,
+    geometry: CompositionEllipseGeometry,
+    brush: CompositionColorBrush,
+    part: f32,
+}
+
+impl Ring {
+    pub fn new(
+        mover: &Mover,
+        into: &ContainerVisual,
+        (x, y): (f32, f32),
+        size: f32,
+        line: f32,
+        groove: Color,
+        color: Color,
+    ) -> Result<Self> {
+        let compositor = &mover.compositor;
+        let visual = compositor.CreateShapeVisual()?;
+        visual.SetOffset(Vector3 { X: x, Y: y, Z: 0.0 })?;
+        visual.SetSize(Vector2 { X: size, Y: size })?;
+        let circle = |color| -> Result<_> {
+            let geometry = compositor.CreateEllipseGeometry()?;
+            let radius = (size - line) / 2.0;
+            geometry.SetCenter(Vector2 {
+                X: size / 2.0,
+                Y: size / 2.0,
+            })?;
+            geometry.SetRadius(Vector2 {
+                X: radius,
+                Y: radius,
+            })?;
+            let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
+            let brush = compositor.CreateColorBrushWithColor(color)?;
+            shape.SetStrokeBrush(&brush)?;
+            shape.SetStrokeThickness(line)?;
+            shape.SetStrokeStartCap(CompositionStrokeCap::Round)?;
+            shape.SetStrokeEndCap(CompositionStrokeCap::Round)?;
+            visual.Shapes()?.Append(&shape)?;
+            Ok((geometry, brush))
+        };
+        circle(groove)?;
+        let (geometry, brush) = circle(color)?;
+        geometry.SetTrimEnd(0.0)?;
+        into.Children()?.InsertAtTop(&visual)?;
+        Ok(Self {
+            visual,
+            geometry,
+            brush,
+            part: 0.0,
+        })
+    }
+
+    pub fn part(&self) -> f32 {
+        self.part
+    }
+
+    /// Fills it to `part`, from 0 to 1, over a moment or at once.
+    pub fn fill(&mut self, part: f32, slowly: bool, mover: &Mover) -> Result<()> {
+        if part != self.part {
+            self.part = part;
+            mover.ease(
+                &self.geometry.cast()?,
+                h!("TrimEnd"),
+                part.clamp(0.0, 1.0),
+                if slowly { 0.5 } else { 0.001 },
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn paint(&self, color: Color) -> Result<()> {
+        self.brush.SetColor(color)
+    }
+}

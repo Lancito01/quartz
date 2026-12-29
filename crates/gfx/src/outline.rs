@@ -1,0 +1,204 @@
+//! The outline of an island: rounded all around, or hanging from an edge of the screen and curving out into it.
+
+use quartz_core::settings::Edge;
+use windows::{
+    Graphics::{IGeometrySource2D, IGeometrySource2D_Impl},
+    UI::Composition::CompositionPath,
+    Win32::{
+        Foundation::E_NOTIMPL,
+        Graphics::Direct2D::{ID2D1Factory, ID2D1Geometry},
+        System::WinRT::Graphics::Direct2D::{
+            IGeometrySource2DInterop, IGeometrySource2DInterop_Impl,
+        },
+    },
+};
+use windows_core::{Interface, Ref, Result, implement};
+use windows_numerics::Vector2;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    /// The edge of the screen it hangs from, if it does.
+    pub edge: Option<Edge>,
+    pub radius: f32,
+    /// How far it curves out to each side at that edge.
+    pub flare: f32,
+    /// Whether its left and right end have curves, or are cut off straight.
+    pub curves: [bool; 2],
+}
+
+/// Farther away than any bar is wide.
+const FAR: f32 = 1e5;
+
+impl Shape {
+    pub fn rounded(radius: f32) -> Self {
+        Self {
+            edge: None,
+            radius,
+            flare: 0.0,
+            curves: [true; 2],
+        }
+    }
+
+    /// Whether a rounded box is all it takes.
+    pub fn is_plain(&self) -> bool {
+        self.edge.is_none()
+    }
+
+    /// Down the left end, as if the edge were at the top. `out` is how far outside of the shape.
+    fn end(&self, curved: bool, height: f32, out: f32) -> Vec<Vector2> {
+        let mut points = Vec::new();
+        let mut arc = |x: f32, y: f32, radius: f32, from: f32, to: f32| {
+            points.extend((0..=16u8).map(|i| {
+                let angle = (from + (to - from) * f32::from(i) / 16.0).to_radians();
+                Vector2 {
+                    X: x + radius.max(0.0) * angle.cos(),
+                    Y: y + radius.max(0.0) * angle.sin(),
+                }
+            }));
+        };
+        let (flare, radius) = (self.flare, self.radius);
+        if curved && self.edge.is_some() && out > 0.0 {
+            // Around the tip.
+            arc(-flare, 0.0, out, 180.0, 90.0);
+        }
+        match (curved, self.edge) {
+            (true, Some(_)) => arc(-flare, flare, flare - out, -90.0, 0.0),
+            (true, None) => arc(radius, radius, radius + out, 270.0, 180.0),
+            (false, Some(_)) => arc(-out, 0.0, 0.0, 0.0, 0.0),
+            (false, None) => arc(-out, -out, 0.0, 0.0, 0.0),
+        }
+        if curved {
+            arc(radius, height - radius, radius + out, 180.0, 90.0);
+        } else {
+            arc(-out, height + out, 0.0, 0.0, 0.0);
+        }
+        points
+    }
+
+    fn turned(&self, mut points: Vec<Vector2>, height: f32) -> Vec<Vector2> {
+        if self.edge == Some(Edge::Bottom) {
+            points
+                .iter_mut()
+                .for_each(|point| point.Y = height - point.Y);
+        }
+        points
+    }
+
+    /// All around, `out` outside of it, starting and ending at the edge it hangs from.
+    pub fn points(&self, width: f32, height: f32, out: f32) -> Vec<Vector2> {
+        let mut points = self.end(self.curves[0], height, out);
+        let right = self.end(self.curves[1], height, out);
+        points.extend(right.iter().rev().map(|point| Vector2 {
+            X: width - point.X,
+            Y: point.Y,
+        }));
+        self.turned(points, height)
+    }
+
+    /// Its left end, going on without end to the right, and its right end likewise, which starts at 0. Where the two overlap
+    /// is the whole shape at any width.
+    pub fn halves(&self, height: f32) -> [Vec<Vector2>; 2] {
+        [(0, 1.0), (1, -1.0)].map(|(side, way)| {
+            let mut points = self.end(self.curves[side], height, 0.0);
+            points.extend([(FAR, height), (FAR, 0.0)].map(|(x, y)| Vector2 { X: x, Y: y }));
+            points.iter_mut().for_each(|point| point.X *= way);
+            self.turned(points, height)
+        })
+    }
+}
+
+#[implement(IGeometrySource2D, IGeometrySource2DInterop)]
+struct Path(ID2D1Geometry);
+
+impl IGeometrySource2D_Impl for Path_Impl {}
+
+impl IGeometrySource2DInterop_Impl for Path_Impl {
+    fn GetGeometry(&self) -> Result<ID2D1Geometry> {
+        Ok(self.0.clone())
+    }
+
+    fn TryGetGeometryUsingFactory(&self, _: Ref<ID2D1Factory>) -> Result<ID2D1Geometry> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
+pub fn path(geometry: &ID2D1Geometry) -> Result<CompositionPath> {
+    let source: IGeometrySource2D = Path(geometry.clone()).into();
+    CompositionPath::Create(&source.cast::<IGeometrySource2D>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bounds(points: &[Vector2]) -> [f32; 4] {
+        let of = |of: fn(&Vector2) -> f32, pick: fn(f32, f32) -> f32| {
+            points.iter().map(of).reduce(pick).unwrap().round()
+        };
+        [
+            of(|p| p.X, f32::min),
+            of(|p| p.Y, f32::min),
+            of(|p| p.X, f32::max),
+            of(|p| p.Y, f32::max),
+        ]
+    }
+
+    fn hanging(edge: Edge, curves: [bool; 2]) -> Shape {
+        Shape {
+            edge: Some(edge),
+            radius: 20.0,
+            flare: 20.0,
+            curves,
+        }
+    }
+
+    #[test]
+    fn it_reaches_out_only_where_it_curves_into_the_edge() {
+        let of = |shape: Shape| bounds(&shape.points(100.0, 40.0, 0.0));
+        assert_eq!(of(Shape::rounded(20.0)), [0.0, 0.0, 100.0, 40.0]);
+        assert_eq!(of(hanging(Edge::Top, [true; 2])), [-20.0, 0.0, 120.0, 40.0]);
+        let one = hanging(Edge::Bottom, [false, true]);
+        assert_eq!(of(one), [0.0, 0.0, 120.0, 40.0]);
+        // The tips are at the edge it hangs from.
+        let tip = |edge| hanging(edge, [true; 2]).points(100.0, 40.0, 0.0)[0].Y;
+        assert_eq!((tip(Edge::Top), tip(Edge::Bottom)), (0.0, 40.0));
+    }
+
+    #[test]
+    fn a_line_around_it_keeps_its_distance() {
+        for shape in [
+            Shape::rounded(12.0),
+            hanging(Edge::Top, [true; 2]),
+            hanging(Edge::Bottom, [true; 2]),
+        ] {
+            let (at, around) = (
+                shape.points(200.0, 40.0, 0.0),
+                shape.points(200.0, 40.0, 5.0),
+            );
+            for b in &around {
+                let away = at.iter().map(|a| (a.X - b.X).hypot(a.Y - b.Y));
+                let away = away.fold(f32::MAX, f32::min);
+                assert!((away - 5.0).abs() < 0.01, "{shape:?}: {away}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_halves_make_up_the_whole() {
+        let shape = hanging(Edge::Bottom, [true, false]);
+        let whole = shape.points(100.0, 40.0, 0.0);
+        let [left, right] = shape.halves(40.0);
+        assert!(
+            left[..left.len() - 2]
+                .iter()
+                .all(|point| whole.contains(point))
+        );
+        for point in &right[..right.len() - 2] {
+            assert!(
+                whole
+                    .iter()
+                    .any(|p| p.X == point.X + 100.0 && p.Y == point.Y)
+            );
+        }
+    }
+}
