@@ -162,6 +162,8 @@ pub enum Icon {
     NoPointer,
     /// A triangle with an exclamation mark.
     Warning,
+    /// An arrow into a tray.
+    Update,
     /// Windows that fill a screen together.
     Tiles,
     /// Any window.
@@ -489,6 +491,11 @@ impl Icon {
                 Line(&[(12.0, 3.0), (22.0, 20.5), (2.0, 20.5), (12.0, 3.0)]),
                 Line(&[(12.0, 9.5), (12.0, 14.0)]),
                 Line(&[(12.0, 17.3), (12.0, 17.5)]),
+            ],
+            Icon::Update => &[
+                Line(&[(12.0, 3.0), (12.0, 15.0)]),
+                Line(&[(7.0, 10.5), (12.0, 15.5), (17.0, 10.5)]),
+                Line(&[(4.0, 16.5), (4.0, 20.5), (20.0, 20.5), (20.0, 16.5)]),
             ],
             Icon::Power => &[
                 Arc(12.0, 13.0, 8.5, -52.0, 232.0),

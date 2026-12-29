@@ -21,15 +21,18 @@ pub enum Action {
     SignOut,
     Restart,
     ShutDown,
+    /// Only this program.
+    Quit,
 }
 
 impl Action {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Lock,
         Self::Sleep,
         Self::SignOut,
         Self::Restart,
         Self::ShutDown,
+        Self::Quit,
     ];
 
     pub fn name(self) -> &'static str {
@@ -39,6 +42,7 @@ impl Action {
             Self::SignOut => "Sign out",
             Self::Restart => "Restart",
             Self::ShutDown => "Shut down",
+            Self::Quit => "Quit Quartz",
         }
     }
 
@@ -50,6 +54,7 @@ impl Action {
             Self::SignOut => "Signing out",
             Self::Restart => "Restarting",
             Self::ShutDown => "Shutting down",
+            Self::Quit => "Quitting",
         }
     }
 
@@ -60,6 +65,7 @@ impl Action {
             Self::SignOut => Sign::Leave,
             Self::Restart => Sign::Restart,
             Self::ShutDown => Sign::Power,
+            Self::Quit => Sign::Close,
         }
     }
 
@@ -335,7 +341,7 @@ mod tests {
 
     #[test]
     fn only_restarting_and_shutting_down_wait() {
-        for action in [Lock, Sleep, SignOut] {
+        for action in [Lock, Sleep, SignOut, Quit] {
             assert_eq!(confirmed(action, 60.0).1, Some(action));
         }
         for action in [Restart, ShutDown] {

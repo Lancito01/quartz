@@ -3,7 +3,7 @@
 
 use super::{App, Event, SAID, SAID_FOR, TIP};
 use crate::power::{self, Outcome};
-use quartz_core::{flyout::Kind, power::Action, settings::Item};
+use quartz_core::{flyout::Kind, form, power::Action, settings::Item};
 use serde_json::{Value, json};
 use windows::Win32::{
     System::SystemInformation::GetTickCount64,
@@ -68,6 +68,9 @@ impl App {
     }
 
     fn do_power(&mut self, action: Action) {
+        if action == Action::Quit {
+            return self.act(form::Action::Quit);
+        }
         self.try_flyout(|app| app.close_flyout(true));
         if self.pretend(&format!("power {}", action.name())) {
             return;

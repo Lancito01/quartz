@@ -98,6 +98,7 @@ impl Shown {
                 .map(|one| (one.clone(), true))
                 .collect(),
             Lines::Import => self.import.clone(),
+            Lines::Update => self.update.clone(),
         };
         let wrap =
             |(text, warn): (String, bool)| wrapped(&text).into_iter().map(move |line| (line, warn));

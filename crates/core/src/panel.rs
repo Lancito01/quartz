@@ -1,7 +1,7 @@
 //! Where everything in the settings window goes, in pixels at 100% scaling.
 
 use crate::arrangement::Side;
-use crate::form::{self, Control, Group, Lines, PAGES, Row};
+use crate::form::{self, Control, Group, Lines, PAGES, Row, UPDATE};
 use crate::hidden::{everywhere, seen, seen_sides, unfinished};
 use crate::settings::{Arrangement, Item, Settings};
 
@@ -156,7 +156,8 @@ pub fn layout(
     }
 
     let mut y = 2.0;
-    for Group { title, item, rows } in PAGES[page].groups {
+    let groups = std::iter::once(&UPDATE).chain(PAGES[page].groups);
+    for Group { title, item, rows } in groups {
         let has = |control: Control| !options(&control).is_empty();
         let is_there = |row: &&Row| {
             row.is_shown(settings)
@@ -164,6 +165,7 @@ pub fn layout(
                 && match row.path.split('.').next() {
                     Some("colour") => has(Control::Field),
                     Some("import") => has(Control::Lines(Lines::Import)),
+                    Some("update") => has(Control::Lines(Lines::Update)),
                     Some("mistakes") => has(Control::Lines(Lines::Mistakes)),
                     _ => true,
                 }
@@ -191,8 +193,13 @@ pub fn layout(
             y += MAP + 18.0;
             continue;
         }
-        all.titles.push((title, SIDE + WELL + PAD, y));
-        y += 27.0;
+        // A notice has none.
+        if title.is_empty() {
+            y += 8.0;
+        } else {
+            all.titles.push((title, SIDE + WELL + PAD, y));
+            y += 27.0;
+        }
         let start = y;
         y += WELL;
         for row in rows {
@@ -814,6 +821,7 @@ mod tests {
             Control::Field => vec!["#000000".into()],
             Control::Refs => (0..31).map(|i| format!("Other {i}")).collect(),
             Control::Fonts => (0..50).map(|i| format!("Font {i}")).collect(),
+            Control::Lines(Lines::Update) => Vec::new(),
             Control::Lines(_) => (0..7).map(|i| format!("Line {i}")).collect(),
             Control::Hidden => (1..=12).map(|i| format!("Part {i}")).collect(),
             Control::Monitors => (1..=9).map(|i| format!("Monitor {i}")).collect(),
@@ -1253,6 +1261,29 @@ mod tests {
             assert_eq!(place.row.control, Control::Key);
             let count = if place.row.path == "keys.mute" { 2 } else { 1 };
             assert_eq!(place.options.len(), count, "{}", place.row.path);
+        }
+    }
+
+    #[test]
+    fn an_update_is_on_top_of_every_page_and_only_moves_the_rest_down() {
+        let settings = Settings::default();
+        let news = |control: &Control| match control {
+            Control::Lines(Lines::Update) => vec!["Quartz 0.1.9 is out.".to_owned()],
+            _ => names(control),
+        };
+        for index in 0..PAGES.len() {
+            let wide = |text: &str, size: f32, _| text.chars().count() as f32 * size * 0.56;
+            let with = layout(index, Item::Media, &settings, &wide, &news);
+            let without = page(index, &settings);
+            let paths: Vec<_> = with.rows.iter().map(|place| place.row.path).collect();
+            assert_eq!(paths[..2], ["update.lines", "update.apply"]);
+            assert_eq!(with.rows.len(), without.rows.len() + 2);
+            assert_eq!(with.titles.len(), without.titles.len());
+            let down = with.rows[2].control.y - without.rows[0].control.y;
+            assert!(with.rows[1].control.y + with.rows[1].control.height < with.rows[2].control.y);
+            for (moved, before) in with.rows[2..].iter().zip(&without.rows) {
+                assert!((moved.control.y - before.control.y - down).abs() < 0.01);
+            }
         }
     }
 

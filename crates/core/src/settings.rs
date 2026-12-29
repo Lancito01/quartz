@@ -421,6 +421,10 @@ group!(Power {
     /** How many seconds restarting and shutting down wait, during which they can be cancelled. 0 doesn't. */
     delay: f32 = 60.0
 });
+group!(Updates {
+    /// Asks GitHub once a day whether there's a newer version, and says so.
+    check: bool = true
+});
 group!(Performance {
     animations: Animations = Animations::Interactive
 });
@@ -451,6 +455,7 @@ group!(Settings {
     tiling: Tiling = Tiling::default(),
     /// Hears of windows that are resized, which only newer versions of GlazeWM say.
     live_window_sizes: bool = false,
+    updates: Updates = Updates::default(),
     performance: Performance = Performance::default(),
     keys: Keys = Keys::default(),
 });
@@ -633,6 +638,7 @@ impl Settings {
         like.limits = other.limits.clone();
         like.tray = other.tray.clone();
         like.home = other.home.clone();
+        like.updates = other.updates.clone();
         like.clock = Clock {
             first_day: other.clock.first_day,
             week_numbers: other.clock.week_numbers,

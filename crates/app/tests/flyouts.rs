@@ -1305,6 +1305,15 @@ fn the_power_flyout_asks_twice_and_waits() {
     let log = bar.log();
     assert!(!log.contains("failed") && !log.contains("crashed"), "{log}");
     _ = std::fs::remove_file(&list);
+
+    // The last one is only about the bar, which is really gone then.
+    post(bar.main(), WM_HOTKEY, 15, (0, 0));
+    opened("it once more");
+    click("use Quit Quartz");
+    bar.until("one click", |s| s["power"]["armed"] == "Quit Quartz");
+    pause();
+    click("use Quit Quartz");
+    bar.soon("it gone", || !bar.ask(&["status"]).0);
 }
 
 /// The accounts are made up, in a folder that stands in for those of the programs.

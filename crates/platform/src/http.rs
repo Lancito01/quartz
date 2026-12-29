@@ -50,6 +50,12 @@ pub fn request(host: &Host, path: &str) -> Result<(u32, String)> {
 
 /// The same for what can be larger, but not than this.
 pub fn request_up_to(host: &Host, path: &str, most: usize) -> Result<(u32, String)> {
+    let (status, body) = fetch(host, path, most)?;
+    Ok((status, String::from_utf8_lossy(&body).into_owned()))
+}
+
+/// The same for what isn't text.
+pub fn fetch(host: &Host, path: &str, most: usize) -> Result<(u32, Vec<u8>)> {
     const PATIENCE: Duration = Duration::from_secs(10);
     let patience = PATIENCE.as_millis() as i32;
     let (name, path) = (HSTRING::from(&host.name), HSTRING::from(path));
@@ -119,6 +125,6 @@ pub fn request_up_to(host: &Host, path: &str, most: usize) -> Result<(u32, Strin
             }
             all.extend_from_slice(&part[..read as usize]);
         }
-        Ok((status, String::from_utf8_lossy(&all).into_owned()))
+        Ok((status, all))
     }
 }

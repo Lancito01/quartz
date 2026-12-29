@@ -26,7 +26,7 @@ use drag::Drag;
 use hidden::Hidden;
 pub use hint::Hint;
 use quartz_core::{
-    color::Rgb,
+    color::{NOTICE, NOTICE_QUIET, Rgb},
     field::{self, Field},
     form::{self, Action, Control, PAGES},
     keys::{Combo, Recorded, Shortcut, record},
@@ -120,6 +120,9 @@ pub struct Shown {
     /// What's wrong with the file, and what importing one would change, with what deserves a second look marked.
     pub mistakes: Vec<String>,
     pub import: Vec<(String, bool)>,
+    /// What to say about a newer version, if there is one, and whether it's on its way.
+    pub update: Vec<(String, bool)>,
+    pub updating: bool,
     /// What to say about some settings, and which can't be changed now.
     pub hints: Vec<Hint>,
     /// Parts that are on, but aren't on the bar now, and why.
@@ -379,10 +382,16 @@ pub fn item_icon(item: Item) -> Icon {
     }
 }
 
+/// Whether it's on the card that stands out on top of every page.
+fn is_notice(row: &form::Row) -> bool {
+    row.path.starts_with("update.")
+}
+
 /// What's on a button, which can be about how things are.
 fn button_text(action: Action, text: &'static str, shown: &Shown) -> &'static str {
     match action {
         Action::ClaudeCode if !shown.claude_code => "Connect",
+        Action::Update if shown.updating => "Wait…",
         _ => text,
     }
 }
@@ -862,6 +871,7 @@ impl Panel {
             || before.claude_code != self.shown.claude_code
             || before.hints != self.shown.hints
             || before.settings.hidden() != self.shown.settings.hidden()
+            || (&before.update, before.updating) != (&self.shown.update, self.shown.updating)
             || (before.color, before.unfolded) != (self.shown.color, self.shown.unfolded)
             || (&before.fonts, &before.mistakes, &before.import)
                 != (&self.shown.fonts, &self.shown.mistakes, &self.shown.import)
@@ -2278,7 +2288,11 @@ fn fill(
         let was = of.map(|(was, now)| well.y + was - now);
         // One that's new all the same shows at once, or what's on it would be on nothing.
         let body = &layer(was.or(Some(well.y)), well.y)?;
-        build.round(body, *well, 18.0, theme.text, 0.06)?;
+        let (rgb, part) = match first {
+            Some(first) if is_notice(first.row) => (theme.warning(), NOTICE),
+            _ => (theme.text, 0.06),
+        };
+        build.round(body, *well, 18.0, rgb, part)?;
     }
     let quiet = theme.bg.mix(theme.text, 0.68);
     let mut widgets = Vec::new();
@@ -2291,7 +2305,13 @@ fn fill(
             build.text(body, row.label, (TEXT, false), rgb, at, 0.0)?;
         }
         if let Some(at) = place.note {
-            build.text(body, row.note, (SMALL, false), quiet, at, 0.0)?;
+            let rgb = if is_notice(row) {
+                let card = theme.bg.mix(theme.warning(), NOTICE);
+                card.mix(theme.text, NOTICE_QUIET)
+            } else {
+                quiet
+            };
+            build.text(body, row.note, (SMALL, false), rgb, at, 0.0)?;
         }
         let faded = greyed.then(|| build.greyed(body)).transpose()?;
         let body = faded.as_ref().unwrap_or(body);
@@ -2565,6 +2585,8 @@ mod tests {
                     fonts: std::rc::Rc::from([]),
                     mistakes: Vec::new(),
                     import: Vec::new(),
+                    update: vec![("Quartz 0.1.999 is out. You have 0.1.100.".into(), false)],
+                    updating: false,
                     hints: Vec::new(),
                     idle: vec![(Item::Battery, "this PC has none".into())],
                     startup: true,

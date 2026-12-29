@@ -62,6 +62,18 @@ impl Files {
         self.home.join("home.json")
     }
 
+    /// The version that was tried last and didn't start.
+    pub fn last_failed_update(&self) -> Option<String> {
+        let text = fs::read_to_string(self.home.join("update-failed.txt")).ok()?;
+        Some(text.trim().into())
+    }
+
+    pub fn failed_update(&self, version: &str) {
+        if let Err(error) = fs::write(self.home.join("update-failed.txt"), version) {
+            self.log(&format!("update: {error}"));
+        }
+    }
+
     pub fn status(&self) -> PathBuf {
         self.home.join("status.json")
     }

@@ -243,4 +243,4 @@ Settings
 - [ ] Agent status; auto-hide; floating panels; every screen or main only
 - [ ] Taskbar hidden with guard and restore; keys, each optional
 - [ ] Languages; screen reader names; keyboard everywhere; no movement when Windows says so
-- [ ] Install, uninstall, updates with roll back
+- [ ] Install, uninstall, updates with roll back (built; an update between two releases not tried yet)

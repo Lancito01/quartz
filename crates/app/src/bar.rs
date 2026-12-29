@@ -78,6 +78,8 @@ pub struct State {
     pub through: bool,
     /// What's wrong with the settings file, while the bar says so.
     pub mistakes: Vec<String>,
+    /// Whether there's a newer version.
+    pub update: bool,
     /// How much of the wait before a restart or shutdown is left, in percent.
     pub coming: Option<u8>,
     /// What's left of the plan of each account.
@@ -180,9 +182,10 @@ struct Behind {
     colors: [Color; 2],
 }
 
-/// The sign that the settings have mistakes.
+/// The sign that the settings have mistakes, or that there's a newer version.
 struct Mark {
     island: usize,
+    kind: Icon,
     icon: SpriteVisual,
     x: Sprung,
 }
@@ -503,7 +506,7 @@ impl Bar {
                 })
                 .transpose()?,
             through: state.through,
-            warning: !state.mistakes.is_empty(),
+            warning: !state.mistakes.is_empty() || state.update,
             tiling: here.shown().map(|_| self.ratio()),
             main: here.main,
         };
@@ -555,7 +558,7 @@ impl Bar {
                 }
             }
         }
-        self.show_warning()?;
+        self.show_warning(state)?;
         for placed in self.places.items.clone() {
             match self.parts.iter().position(|part| part.item == placed.item) {
                 Some(index) => {
@@ -680,14 +683,20 @@ impl Bar {
         Ok(())
     }
 
-    fn show_warning(&mut self) -> Result<()> {
+    fn show_warning(&mut self, state: &State) -> Result<()> {
+        // Mistakes come first, and the settings speak of the update too.
+        let kind = match state.mistakes.is_empty() {
+            true => Icon::Update,
+            false => Icon::Warning,
+        };
         let wanted = self.places.warning;
         if let Some((island, _)) = wanted {
             self.dress(island);
         }
         let kit = &self.kit;
         if let Some(mark) = &mut self.warning
-            && let Some((_, span)) = wanted.filter(|(island, _)| *island == mark.island)
+            && let Some((_, span)) =
+                wanted.filter(|(island, _)| (*island, kind) == (mark.island, mark.kind))
         {
             return mark.x.go(span.x, &kit.mover);
         }
@@ -706,8 +715,11 @@ impl Bar {
         let icon = kit.mover.compositor.CreateSpriteVisual()?;
         let size = span.width;
         let surface = kit.painter.surface(size, size, |canvas| {
-            let rgb = kit.theme.battery_mid.mix(kit.theme.text, 0.25);
-            canvas.icon(Icon::Warning, 0.0, 0.0, size, rgb)
+            let rgb = match kind {
+                Icon::Warning => kit.theme.battery_mid.mix(kit.theme.text, 0.25),
+                _ => kit.theme.warning(),
+            };
+            canvas.icon(kind, 0.0, 0.0, size, rgb)
         })?;
         icon.SetBrush(&kit.painter.brush(&surface)?)?;
         let y = ((kit.height - size) / 2.0).round();
@@ -718,6 +730,7 @@ impl Bar {
         let x = Sprung::new(icon.cast()?, X, span.x, &kit.mover)?;
         self.warning = Some(Mark {
             island: number,
+            kind,
             icon,
             x,
         });

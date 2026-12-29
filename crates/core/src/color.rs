@@ -43,6 +43,10 @@ pub fn theme(name: &str) -> Option<&'static Theme> {
     PRESETS.iter().find(|theme| theme.name == name)
 }
 
+/// How much of the warning colour is in the card of a notice, and of the text in what's less important on it.
+pub const NOTICE: f32 = 0.24;
+pub const NOTICE_QUIET: f32 = 0.94;
+
 impl Theme {
     pub fn is_dark(&self) -> bool {
         self.bg.luminance() < self.text.luminance()
@@ -51,6 +55,39 @@ impl Theme {
     /// A tone a step away from the background, for grooves and wells.
     pub fn surface(&self) -> Rgb {
         self.bg.mix(self.text, 0.11)
+    }
+
+    /// The theme's own yellow or light orange, or a usual one if it has none.
+    pub fn warning(&self) -> Rgb {
+        const HUE: f32 = 40.0;
+        let own = [
+            self.battery_mid,
+            self.battery_good,
+            self.battery_low,
+            self.accent,
+            self.memory,
+            self.cpu,
+            self.disk,
+            self.icon,
+            self.weather,
+            self.click_through,
+            self.paused,
+            self.volume_start,
+            self.volume_end,
+        ];
+        let off = |rgb: Rgb| {
+            let [r, g, b] = rgb.channels();
+            let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+            // Only reds up to yellows, and no greys.
+            let warm = r == most && g >= b && most - least > 0.25;
+            warm.then(|| (60.0 * (g - b) / (most - least) - HUE).abs())
+        };
+        own.into_iter()
+            .chain(self.ws)
+            .filter_map(|rgb| Some((off(rgb)?, rgb)))
+            .filter(|(off, _)| *off < 16.0)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(Rgb(0xf0a830), |(_, rgb)| rgb)
     }
 
     /// Which colour a workspace has. A number in its name decides it, so it stays the same when others come and go.
@@ -131,6 +168,16 @@ mod tests {
         for theme in &crate::presets::PRESETS {
             let steady = [0.0, 0.1, 0.25, 0.3, 0.9].map(|tint| is_steady(theme, tint));
             assert_eq!(steady, [false, false, true, true, true], "{}", theme.name);
+        }
+    }
+
+    #[test]
+    fn a_notice_can_be_read_in_every_theme() {
+        for theme in &PRESETS {
+            let card = theme.bg.mix(theme.warning(), NOTICE);
+            let quiet = card.mix(theme.text, NOTICE_QUIET);
+            assert!(theme.text.contrast(card) >= 4.5, "{}", theme.name);
+            assert!(quiet.contrast(card) >= 4.5, "{}", theme.name);
         }
     }
 

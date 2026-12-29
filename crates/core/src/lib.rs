@@ -47,5 +47,6 @@ pub mod tiling;
 pub mod tips;
 pub mod tray;
 pub mod turntable;
+pub mod update;
 pub mod weather;
 pub mod ws;

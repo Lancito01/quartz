@@ -23,6 +23,8 @@ pub enum Action {
     ImportApply,
     ImportCancel,
     Quit,
+    /// Changes to the newer version there is.
+    Update,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +33,8 @@ pub enum Lines {
     Mistakes,
     /// What the file to import would change.
     Import,
+    /// That there's a newer version.
+    Update,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1407,6 +1411,12 @@ pub const PAGES: &[Page] = &[
                         Toggle,
                     ),
                     row(
+                        "updates.check",
+                        "Look for updates",
+                        "Asks GitHub once a day. A sign on the bar says when there's one",
+                        Toggle,
+                    ),
+                    row(
                         "",
                         "Quit Quartz",
                         "The bar goes until you start it again",
@@ -1459,6 +1469,21 @@ pub const PAGES: &[Page] = &[
         ],
     },
 ];
+
+/// On top of every page while there's a newer version.
+pub const UPDATE: Group = Group {
+    title: "",
+    item: None,
+    rows: &[
+        row("update.lines", "Update", "", Control::Lines(Lines::Update)),
+        row(
+            "update.apply",
+            "Update Quartz",
+            "The bar is gone for a moment. Your settings stay",
+            Button(Action::Update, "Update"),
+        ),
+    ],
+};
 
 impl Control {
     /// The nearest value it can have.
@@ -1597,9 +1622,16 @@ pub const STARTUP: &str = "startup.on";
 
 /// Whether a row is about the window itself and not a setting.
 pub fn virtually(path: &str) -> bool {
-    ["colour.", "hidden.", "import.", "mistakes.", "startup."]
-        .iter()
-        .any(|start| path.starts_with(start))
+    [
+        "colour.",
+        "hidden.",
+        "import.",
+        "mistakes.",
+        "startup.",
+        "update.",
+    ]
+    .iter()
+    .any(|start| path.starts_with(start))
 }
 
 #[cfg(test)]

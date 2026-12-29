@@ -11,6 +11,7 @@ mod power;
 mod system;
 mod tiling;
 mod tray;
+mod update;
 
 use crate::{
     access::{self, Access},
@@ -187,6 +188,9 @@ enum Event {
     Moved,
     Weather(Weather),
     Limits(quartz_platform::limits::Known),
+    /// There's a newer version, and it was got or not.
+    Release(quartz_core::update::Release),
+    Update(std::result::Result<std::path::PathBuf, String>),
     /// The PC slept.
     Woke,
     /// The file with the timers and the list may be another.
@@ -596,6 +600,37 @@ pub fn quit() -> std::result::Result<String, String> {
     }
 }
 
+/// Whether this process has ended, or does before long.
+pub fn ended(pid: u32, wait: Duration) -> bool {
+    unsafe {
+        // There's none to open once it's gone.
+        let Ok(process) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+            return true;
+        };
+        let ended = WaitForSingleObject(process, wait.as_millis() as u32) == WAIT_OBJECT_0;
+        _ = CloseHandle(process);
+        ended
+    }
+}
+
+/// Whether this process has a bar that isn't stuck.
+pub fn answers(pid: u32) -> bool {
+    running().is_some_and(|window| unsafe {
+        let mut of = 0;
+        GetWindowThreadProcessId(window, Some(&mut of));
+        let asked = SendMessageTimeoutW(
+            window,
+            WM_NULL,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            1000,
+            None,
+        );
+        of == pid && asked.0 != 0
+    })
+}
+
 /// Asks the running bar for something, with a text that says more.
 fn ask_with(what: usize, text: &str) -> std::result::Result<(), String> {
     let window = running().ok_or("Quartz isn't running")?;
@@ -750,6 +785,7 @@ struct App {
     /// Where that is, or why it isn't known.
     place: Option<std::result::Result<String, String>>,
     plans: limits::Plans,
+    updates: update::Updates,
     at_home: home::AtHome,
     tray: tray::Tray,
     /// Whether the keyboard layout is asked for.
@@ -945,6 +981,7 @@ pub fn run() -> Result<()> {
         looked: None,
         place: None,
         plans: limits::Plans::default(),
+        updates: update::Updates::default(),
         at_home: home::AtHome::default(),
         tray: tray::Tray::default(),
         asking: false,
@@ -1287,6 +1324,11 @@ impl App {
                     self.take_limits(known);
                     changed = true;
                 }
+                Event::Release(release) => {
+                    self.take_release(release);
+                    changed = true;
+                }
+                Event::Update(got) => self.take_update(got),
                 Event::Timer(limits::TURN) => {
                     self.limits_turn(false);
                     changed = true;
@@ -1580,7 +1622,8 @@ impl App {
                 self.files.log(&format!("{}: {problem}", shortcut.path()));
             }
         }
-        changed || tiles
+        let updates = self.go_on_updates();
+        changed || tiles || updates
     }
 
     /// GlazeWM's own keys only matter while it runs.
@@ -2020,6 +2063,7 @@ impl App {
             Action::Export | Action::Import => self.choose(action),
             Action::ImportApply => self.apply_import(),
             Action::ImportCancel => self.importing = None,
+            Action::Update => self.get_update(),
             // The window turns this into a setting.
             Action::ResetColor => {}
             Action::Undo => {
@@ -2146,6 +2190,8 @@ impl App {
                 .as_ref()
                 .map(|(_, lines)| lines.clone())
                 .unwrap_or_default(),
+            update: self.about_update(),
+            updating: self.is_updating(),
             hints: self.hints(),
             idle: self.idle(),
             startup: self.tray.startup.is_on(),
@@ -2751,11 +2797,14 @@ impl App {
         }
     }
 
-    /// The settings, at the page that lists what's wrong with the file.
-    fn show_mistakes(&mut self) -> Result<()> {
+    /// The settings, where they say what the sign on the bar is about: the page that lists what's wrong with the file, or the
+    /// top of any for a newer version.
+    fn show_sign(&mut self) -> Result<()> {
         self.open_panel()?;
         if let Some(panel) = &mut self.panel {
-            panel.turn_to("config")?;
+            if !self.state.mistakes.is_empty() {
+                panel.turn_to("config")?;
+            }
             panel.to_top()?;
         }
         Ok(())
@@ -2805,7 +2854,7 @@ impl App {
             }
             _ if middle => {}
             Hit::Warning => {
-                if let Err(error) = self.show_mistakes() {
+                if let Err(error) = self.show_sign() {
                     self.files.log(&format!("the settings don't open: {error}"));
                 }
             }
@@ -2958,6 +3007,7 @@ impl App {
         // On each bar that's what's drawn of it.
         status["trayIcons"] = self.report_tray();
         status["home"] = self.report_home();
+        status["update"] = self.report_update();
         self.without_names(&mut status);
         self.without_words(&mut status);
         if let Err(error) = std::fs::write(self.files.status(), format!("{status:#}\n")) {

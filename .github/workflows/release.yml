@@ -83,10 +83,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: quartz-${{ needs.build.outputs.version }}
           path: files
+      # Quartz only changes itself for what's signed with this key. No other job gets to see it.
+      - name: Sign it for updates
+        shell: pwsh
+        env:
+          UPDATE_KEY: ${{ secrets.UPDATE_KEY }}
+        run: tools/sign.ps1 -Exe files/quartz.exe -Version '${{ needs.build.outputs.version }}' -Out files/update.txt
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

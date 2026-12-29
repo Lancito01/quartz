@@ -50,6 +50,8 @@ Anything that takes over a part of Windows is off until you turn it on: starting
 
 You need 64-bit Windows 11. The installer isn't signed yet, so SmartScreen may warn about it. Each release has a `SHA256SUMS.txt` to check the download against, and a plain `quartz.exe` if you'd rather not install anything.
 
+When there's a newer version, a small arrow appears on the bar and the settings say so on top of every page. Nothing is installed until you press **Update** there. Quartz then downloads it, checks that it's signed with the project's key, and restarts. If the new version doesn't start, the old one comes back. Versions up to 0.1.2 can't do this yet, so get the installer once more for those.
+
 Uninstall it from Windows' settings. If you connected Claude Code to the AI limits section, disconnect it in Quartz first. Your settings stay in `%USERPROFILE%\.quartz`; delete that folder to remove them too.
 
 ## Use
@@ -76,7 +78,7 @@ quartz set bar.direction bottom
 
 ## Privacy
 
-Quartz has no telemetry. It only goes online for what you turn on: weather ([Open-Meteo](https://open-meteo.com), and geojs.io if you let it find your place by IP address), calendars you add by address, and your own address for AI limits. That section otherwise reads only files that Claude and Codex already keep on your PC.
+Quartz has no telemetry. Once a day it asks GitHub whether there's a newer version, which you can turn off with **Look for updates** on the Config page of the settings. Otherwise it only goes online for what you turn on: weather ([Open-Meteo](https://open-meteo.com), and geojs.io if you let it find your place by IP address), calendars you add by address, and your own address for AI limits. That section otherwise reads only files that Claude and Codex already keep on your PC.
 
 ## Build
 

@@ -58,7 +58,7 @@ pub struct Content {
     pub home: Option<f32>,
     /// Whether to show that clicks go through.
     pub through: bool,
-    /// Whether to show that the settings file has mistakes.
+    /// Whether to show that the settings file has mistakes, or that there's a newer version.
     pub warning: bool,
     /// The width of the bar's monitor over its height, while it shows a workspace, whose windows are on its map.
     pub tiling: Option<f32>,
@@ -150,7 +150,7 @@ pub struct Places {
     pub clock: ClockPlaces,
     pub media: Option<MediaPlaces>,
     pub tray: TrayPlaces,
-    /// The sign that the settings file has mistakes, at the end of an island, which is given first.
+    /// The sign for mistakes in the settings file or a newer version, at the end of an island, which is given first.
     pub warning: Option<(usize, Span)>,
 }
 
@@ -933,7 +933,7 @@ pub enum Hit {
     Workspace(usize),
     /// Between them, where the wheel still switches.
     Workspaces,
-    /// The sign that the settings file has mistakes.
+    /// The sign for mistakes in the settings file, or a newer version.
     Warning,
     /// The map of the windows.
     Layout,

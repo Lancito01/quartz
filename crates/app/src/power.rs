@@ -50,6 +50,8 @@ fn really(action: Action) -> Result<()> {
         |how| unsafe { ExitWindowsEx(how, SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_FLAG_PLANNED) };
     match action {
         Action::Lock => unsafe { LockWorkStation() },
+        // The bar does that itself.
+        Action::Quit => Ok(()),
         Action::Sleep => {
             take_right()?;
             match unsafe { SetSuspendState(false, false, false) } {

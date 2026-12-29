@@ -40,6 +40,11 @@ Name: "{userprograms}\Quartz"; Filename: "{app}\quartz.exe"
 [Run]
 Filename: "{app}\quartz.exe"; Description: "Start Quartz"; Flags: nowait postinstall skipifsilent
 
+; What an update leaves: the version before it, and one that wasn't finished.
+[UninstallDelete]
+Type: files; Name: "{app}\quartz.old.exe"
+Type: files; Name: "{app}\quartz.new.exe"
+
 [Code]
 { A bar that runs keeps its file from being replaced. }
 procedure QuitQuartz;

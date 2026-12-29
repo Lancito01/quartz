@@ -27,6 +27,7 @@ pub mod stir;
 pub mod system;
 pub mod takeover;
 pub mod tray;
+pub mod update;
 pub mod volume;
 pub mod wallpaper;
 pub mod weather;

@@ -11,6 +11,7 @@ mod feeler;
 mod files;
 mod flyout;
 mod front;
+mod guard;
 mod keys;
 mod logo;
 mod material;
@@ -82,6 +83,8 @@ fn main() {
         }
         ["theme", theme] => set("theme.preset", theme),
         ["set", path, value] => set(path, value),
+        // The old version, while it's changed for a new one.
+        ["guard", pid, version] => guard::run(pid, version),
         ["timer", ..] => shell::home::timer(&args[1..].join(" ")),
         _ => Err(HELP.into()),
     };
