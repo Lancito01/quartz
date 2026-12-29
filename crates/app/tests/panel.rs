@@ -250,3 +250,36 @@ fn the_theme_lists_and_the_logo_show_what_was_picked() {
     assert_eq!(numbers(&bar.status()["window"])[0], monitor().1.left);
     calm(&bar);
 }
+
+#[test]
+fn glass_that_lets_too_much_through_says_so_under_the_tint() {
+    let _alone = alone();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    // White behind it, whatever is.
+    let bar = Running::start(
+        listener.local_addr().unwrap().port(),
+        &[("QUARTZ_PRETEND", "pointer"), ("QUARTZ_BEHIND", "100")],
+    );
+    let mut glaze = Client::accept(&listener);
+    glaze.greet();
+    glaze.send(&server::monitors(&monitor().0, &["1", "2"], "1"));
+    bar.until("the bar", |s| on_the_bar(s, "clock"));
+    bar.set("skin", "glass");
+    bar.set("glass.tint", "0");
+    open(&bar, "appearance");
+    bar.until("it says so", |s| s["settings"]["hard"] == true);
+    bar.settings_picture("said");
+    bar.set("glass.tint", "1");
+    bar.until("enough", |s| s["settings"]["hard"] == false);
+    // Without glass there's nothing to read through, and nothing to adapt to.
+    bar.set("glass.tint", "0");
+    bar.until("again", |s| s["settings"]["hard"] == true);
+    bar.set("skin", "solid");
+    bar.until("solid", |s| {
+        let greyed = s["settings"]["greyed"].as_array();
+        s["settings"]["hard"] == false
+            && greyed.is_some_and(|all| all.contains(&json!("glass.adaptiveText")))
+    });
+    bar.settings_picture("solid");
+    calm(&bar);
+}

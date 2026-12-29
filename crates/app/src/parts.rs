@@ -14,10 +14,11 @@ use quartz_core::{
     panel::Rect,
     presets::{Theme, mark},
     tray::PICTURE,
+    turntable::{TURN, Turntable},
 };
 use quartz_gfx::{
     color, effects,
-    moves::{Mover, OPACITY, Sprung, X, scroll, time},
+    moves::{self, Mover, OPACITY, Sprung, X, scroll},
     paint::{Icon, Painter},
     shapes::Round,
 };
@@ -26,8 +27,8 @@ use std::{collections::HashMap, sync::Arc};
 use windows::UI::{
     Color,
     Composition::{
-        AnimationIterationBehavior, CompositionBrush, CompositionPropertySet, CompositionStretch,
-        CompositionSurfaceBrush, ContainerVisual, SpriteVisual, Visual,
+        CompositionBrush, CompositionPropertySet, CompositionStretch, CompositionSurfaceBrush,
+        ContainerVisual, SpriteVisual, Visual,
     },
 };
 use windows_core::{HSTRING, Interface, Result, h};
@@ -85,10 +86,26 @@ enum Face {
     Over(Round),
     Bar(Value, Round, Option<Chip>),
     Wave(Value),
-    /// With how big its handle is, from 0 to 1.
-    Line(Value, Sprung),
+    /// With how big its handle is, from 0 to 1, and what runs it if it's a wave.
+    Line(Value, Sprung, Option<Run>),
     /// A line to type in, as it's written now.
     Field(Typed),
+}
+
+/// How far a wave has flowed, which gets going and stops as a cover does.
+struct Run {
+    set: CompositionPropertySet,
+    table: Turntable,
+}
+
+impl Run {
+    fn go(&mut self, kit: &Kit, moving: bool) -> Result<()> {
+        let mover = &kit.mover;
+        if !mover.animate || !self.table.turn(moving, mover.now()) {
+            return Ok(());
+        }
+        moves::spin(&self.set.cast()?, h!("A"), &self.table, mover)
+    }
 }
 
 /// Where a slider is, from 0 to 1, which everything on it follows.
@@ -497,6 +514,9 @@ impl View {
             )?;
         }
         self.repaint_icon(kit, &part)?;
+        if let (Look::Flow { moving }, Face::Line(.., Some(run))) = (&part.look, &mut self.face) {
+            run.go(kit, *moving)?;
+        }
         if part.look != self.part.look {
             let whole = Rect::new(0.0, 0.0, part.rect.width, part.rect.height);
             match (&part.look, &self.part.look) {
@@ -516,7 +536,7 @@ impl View {
             }
         }
         if let Some(slide) = part.slide() {
-            if let Face::Wave(value) | Face::Bar(value, ..) | Face::Line(value, _) = &mut self.face
+            if let Face::Wave(value) | Face::Bar(value, ..) | Face::Line(value, ..) = &mut self.face
             {
                 if now {
                     value.at.jump(slide.part(), mover)?;
@@ -649,7 +669,7 @@ impl View {
                     .ground
                     .paint(color(kit.theme.text, part), &kit.mover)?;
             }
-            Face::Line(_, swell) => {
+            Face::Line(_, swell, _) => {
                 swell.go(if touch.any() { 1.0 } else { 0.0 }, &kit.mover)?;
             }
             _ => {}
@@ -1072,12 +1092,12 @@ fn paint(kit: &Kit, root: &ContainerVisual, part: &Part) -> Result<Face> {
         Look::Line => {
             let value = Value::new(kit, part)?;
             let swell = line(kit, root, whole, &value)?;
-            Face::Line(value, swell)
+            Face::Line(value, swell, None)
         }
         Look::Flow { moving } => {
             let value = Value::new(kit, part)?;
-            let swell = flow(kit, root, whole, *moving, &value)?;
-            Face::Line(value, swell)
+            let (swell, run) = flow(kit, root, whole, *moving, &value)?;
+            Face::Line(value, swell, Some(run))
         }
         Look::Meter { share, ink } => {
             kit.round(root, whole, radius, (theme.text, TRACK))?;
@@ -1410,15 +1430,15 @@ fn knob(
 /// A wave behind the value and a plain line ahead of it: neosoft's, `y = (1 - e^(-x/4)) sin(4x + n)` with x counted back
 /// from the value, so it starts flat there. While it moves, n goes from π to -π each second and the wave flows away.
 ///
-/// All the frames of that second are painted once, one under the other, and the compositor steps through them, which costs
-/// this program nothing.
+/// All the frames of that second are painted once, one under the other, and the compositor picks the one for how far the
+/// wave has flowed, which costs this program nothing.
 fn flow(
     kit: &Kit,
     root: &ContainerVisual,
     whole: Rect,
     moving: bool,
     value: &Value,
-) -> Result<Sprung> {
+) -> Result<(Sprung, Run)> {
     let (mover, compositor, accent) = (&kit.mover, &kit.mover.compositor, kit.theme.accent);
     let (width, height) = (kit.px(whole.width).ceil(), kit.px(whole.height).ceil());
     // Its sizes are those at a font of 14.
@@ -1438,11 +1458,10 @@ fn flow(
     let end = format!("{width:.1}");
     fill(kit, root, groove, (ahead, ahead), [&middle, &end], value)?;
 
-    // The last step of the second goes one past the frames for an instant, so the first one is there once more.
     let surface = kit
         .painter
-        .surface(width, height * (FRAMES + 1) as f32, |canvas| {
-            for frame in 0..=FRAMES {
+        .surface(width, height * FRAMES as f32, |canvas| {
+            for frame in 0..FRAMES {
                 let n = std::f32::consts::PI * (1.0 - 2.0 * frame as f32 / FRAMES as f32);
                 // At rest it's the frame in the middle of the way, as neosoft stands still.
                 let top = frame as f32 * height;
@@ -1464,20 +1483,24 @@ fn flow(
     brush.SetStretch(CompositionStretch::None)?;
     brush.SetHorizontalAlignmentRatio(0.0)?;
     brush.SetVerticalAlignmentRatio(0.0)?;
-    let sheet = height * FRAMES as f32;
-    brush.SetOffset(Vector2 {
-        X: 0.0,
-        Y: -sheet / 2.0,
-    })?;
-    if moving && mover.animate {
-        let steps = compositor.CreateStepEasingFunctionWithStepCount(FRAMES as i32)?;
-        let run = compositor.CreateScalarKeyFrameAnimation()?;
-        run.InsertKeyFrame(0.0, 0.0)?;
-        run.InsertKeyFrameWithEasingFunction(1.0, -sheet, &steps)?;
-        run.SetDuration(time(1.0))?;
-        run.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-        brush.StartAnimation(h!("Offset.Y"), &run)?;
-    }
+    let set = compositor.CreatePropertySet()?;
+    set.InsertScalar(h!("A"), 0.0)?;
+    // A second of it for each turn a cover would make, from the frame in the middle of the way, where neosoft rests.
+    let frame = format!(
+        "-Floor(Mod(p.A * {:.6} + 0.5, 1) * {FRAMES}) * {height:.1}",
+        TURN / std::f64::consts::TAU
+    );
+    mover.bind(
+        &brush.cast()?,
+        h!("Offset.Y"),
+        &frame,
+        &[(h!("p"), &set.cast()?)],
+    )?;
+    let mut run = Run {
+        set,
+        table: Turntable::default(),
+    };
+    run.go(kit, moving)?;
     // It ends at the value, and what's before the start of the line is cut off.
     let window = compositor.CreateContainerVisual()?;
     place(&window.cast()?, 0.0, 0.0, width, height)?;
@@ -1489,7 +1512,7 @@ fn flow(
     mover.bind(&wave.cast()?, X, &x, &[(h!("v"), &value.set.cast()?)])?;
     window.Children()?.InsertAtTop(&wave)?;
     root.Children()?.InsertAtTop(&window)?;
-    knob(kit, root, whole, DOT, &middle, value)
+    Ok((knob(kit, root, whole, DOT, &middle, value)?, run))
 }
 
 #[cfg(test)]

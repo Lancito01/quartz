@@ -206,7 +206,7 @@ impl Shown {
         };
         let surface =
             painter.surface(side, side, |canvas| canvas.icon(sign, 0.0, 0.0, side, rgb))?;
-        icon.SetBrush(&painter.brush(&surface)?)?;
+        icon.SetBrush(&brush(kit, painter.brush(&surface)?.cast()?, &look)?)?;
         put(&icon, PAD * rem, middle - side / 2.0, side, side)?;
         let title = kit.mover.compositor.CreateSpriteVisual()?;
         let laid = painter.text(&words.title, size, pill.lit)?;

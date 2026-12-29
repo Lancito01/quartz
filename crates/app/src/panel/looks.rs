@@ -2,6 +2,7 @@
 
 use super::*;
 use quartz_core::{
+    color::hard_to_read,
     colors::{self, NAMES, Value as Written},
     form::Lines,
     panel::{FIELD as TALL, LINE},
@@ -53,6 +54,12 @@ impl Shown {
     }
 
     /// What's picked and unfolded stays as it was.
+    /// Whether what's behind the window makes its texts hard to read.
+    pub(super) fn hard(&self) -> bool {
+        let light = self.behind.filter(|_| self.settings.skin == Skin::Glass);
+        light.is_some_and(|light| hard_to_read(&self.theme(), self.settings.glass.tint, light))
+    }
+
     pub(super) fn keep(&mut self, before: &Shown) {
         (self.color, self.hsl, self.unfolded) = (before.color, before.hsl, before.unfolded);
         self.sync();

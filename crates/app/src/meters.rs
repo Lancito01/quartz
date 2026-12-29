@@ -20,7 +20,7 @@ use quartz_platform::{
     load::{Load, Network},
     volume::Level,
 };
-use windows::UI::Composition::{CompositionBrush, ContainerVisual, SpriteVisual};
+use windows::UI::Composition::{CompositionBrush, ContainerVisual, SpriteVisual, Visual};
 use windows_core::{Interface, Result, h};
 use windows_numerics::{Vector2, Vector3};
 
@@ -39,6 +39,8 @@ pub struct DialLook {
     pub pressed: bool,
     /// The volume has none, and the power button only while something is coming.
     pub ring: bool,
+    /// Its colour says that something is up, which it keeps where the rest is in the ink of the texts.
+    pub alert: bool,
 }
 
 impl DialLook {
@@ -52,17 +54,10 @@ impl DialLook {
         (hovered, pressed): (bool, bool),
     ) -> Option<Self> {
         let usage = |icon, percent: u8, high: f32, usual, warning| {
-            (
-                icon,
-                percent,
-                if f32::from(percent) >= high {
-                    warning
-                } else {
-                    usual
-                },
-            )
+            let over = f32::from(percent) >= high;
+            (icon, percent, if over { warning } else { usual }, over)
         };
-        let (icon, percent, color) = match item {
+        let (icon, percent, color, alert) = match item {
             Item::Cpu => usage(
                 Icon::Processor,
                 load.processor,
@@ -86,11 +81,11 @@ impl DialLook {
             ),
             Item::Battery => {
                 let (charge, charging) = load.battery?;
-                let color = match f32::from(charge) {
-                    _ if charging => theme.battery_good,
-                    charge if charge <= settings.battery.low_charge => theme.battery_low,
-                    charge if charge <= settings.battery.mid_charge => theme.battery_mid,
-                    _ => theme.battery_good,
+                let (color, alert) = match f32::from(charge) {
+                    _ if charging => (theme.battery_good, false),
+                    charge if charge <= settings.battery.low_charge => (theme.battery_low, true),
+                    charge if charge <= settings.battery.mid_charge => (theme.battery_mid, true),
+                    _ => (theme.battery_good, false),
                 };
                 (
                     if charging {
@@ -100,6 +95,7 @@ impl DialLook {
                     },
                     charge,
                     color,
+                    alert,
                 )
             }
             Item::Volume => {
@@ -117,7 +113,7 @@ impl DialLook {
                 } else {
                     theme.text
                 };
-                (icon, percent, color)
+                (icon, percent, color, muted)
             }
             _ => return None,
         };
@@ -130,6 +126,7 @@ impl DialLook {
             hovered: hovered && !(item == Item::Volume && volume.is_some_and(|level| level.muted)),
             pressed: pressed && item == Item::Volume,
             ring: item != Item::Volume,
+            alert,
         })
     }
 
@@ -151,6 +148,7 @@ impl DialLook {
             hovered,
             pressed: false,
             ring: true,
+            alert: ring.low,
         }
     }
 
@@ -175,6 +173,7 @@ impl DialLook {
             hovered: false,
             pressed,
             ring: coming.is_some(),
+            alert: coming.is_some(),
         }
     }
 }
@@ -229,6 +228,8 @@ pub struct Dial {
     middle: ContainerVisual,
     face: ContainerVisual,
     ring: Option<Ring>,
+    /// What the ring is seen in, which is another visual than its own where it's in the ink of the texts.
+    ringed: Option<Visual>,
     icon: SpriteVisual,
     number: SpriteVisual,
 }
@@ -259,6 +260,7 @@ impl Dial {
             middle,
             face,
             ring: None,
+            ringed: None,
             icon,
             number,
         };
@@ -271,13 +273,19 @@ impl Dial {
 
     /// Puts the ring there, or takes it away.
     fn set_ring(&mut self, kit: &Kit) -> Result<()> {
-        if let Some(ring) = self.ring.take() {
-            self.face.Children()?.Remove(&ring.visual)?;
+        self.ring = None;
+        if let Some(seen) = self.ringed.take() {
+            self.face.Children()?.Remove(&seen)?;
         }
         if self.look.ring {
+            let (into, mirror) = if self.look.alert {
+                (self.face.clone(), None)
+            } else {
+                kit.mirror(&self.face, self.size, self.size, false)?
+            };
             let mut ring = Ring::new(
                 &kit.mover,
-                &self.face,
+                &into,
                 (0.0, 0.0),
                 self.size,
                 0.09 * self.size,
@@ -285,6 +293,10 @@ impl Dial {
                 color(self.look.color, 1.0),
             )?;
             ring.fill(f32::from(self.look.percent) / 100.0, true, &kit.mover)?;
+            self.ringed = Some(match &mirror {
+                Some(mirror) => mirror.visual().cast()?,
+                None => ring.visual.cast()?,
+            });
             self.ring = Some(ring);
         }
         Ok(())
@@ -295,7 +307,7 @@ impl Dial {
             return Ok(());
         }
         let before = std::mem::replace(&mut self.look, look);
-        let ringed = self.look.ring != before.ring;
+        let ringed = (self.look.ring, self.look.alert) != (before.ring, before.alert);
         if ringed {
             self.set_ring(kit)?;
         }
@@ -335,13 +347,23 @@ impl Dial {
         }
     }
 
+    /// In the ink of the texts, unless its own colour says something.
+    fn inked(&self, kit: &Kit, shape: CompositionBrush) -> Result<CompositionBrush> {
+        if self.look.alert {
+            Ok(shape)
+        } else {
+            kit.readable(&shape, false)
+        }
+    }
+
     fn draw_icon(&self, kit: &Kit) -> Result<()> {
         let size = (if self.ring.is_some() { 1.0 } else { 1.3 } * kit.rem).round();
         let at = ((self.size - size) / 2.0).round();
         let surface = kit.painter.surface(size, size, |canvas| {
             canvas.icon(self.look.icon, 0.0, 0.0, size, self.look.color)
         })?;
-        self.icon.SetBrush(&kit.painter.brush(&surface)?)?;
+        self.icon
+            .SetBrush(&self.inked(kit, kit.painter.brush(&surface)?.cast()?)?)?;
         place(&self.icon.cast()?, at, at, size, size)
     }
 
@@ -365,7 +387,8 @@ impl Dial {
                 self.look.color,
             )
         })?;
-        self.number.SetBrush(&kit.painter.brush(&surface)?)?;
+        self.number
+            .SetBrush(&self.inked(kit, kit.painter.brush(&surface)?.cast()?)?)?;
         self.number.SetSize(Vector2 {
             X: width,
             Y: height,
@@ -514,7 +537,8 @@ impl Rates {
         let surface = kit
             .painter
             .surface(size, size, |canvas| canvas.icon(icon, 0.0, 0.0, size, rgb))?;
-        visual.SetBrush(&kit.painter.brush(&surface)?)?;
+        let brush: CompositionBrush = kit.painter.brush(&surface)?.cast()?;
+        visual.SetBrush(&kit.readable(&brush, false)?)?;
         place(
             &visual.cast()?,
             0.0,

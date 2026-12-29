@@ -1,6 +1,6 @@
 //! What's playing: the cover, bars that move with the sound, the controls, and the title or how far it is.
 
-use crate::view::{FADE, Kit, Leaving, arrive, place};
+use crate::view::{FADE, Kit, Leaving, Mirror, arrive, place};
 use quartz_core::{
     color::Rgb,
     equalizer::BARS,
@@ -97,6 +97,7 @@ pub struct Media {
     row: (ContainerVisual, Sprung),
     /// The width of a bar and its full height.
     bar_size: (f32, f32),
+    mirror: Option<Mirror>,
     controls: [Control; 3],
     /// Around play, in styles that show the progress there.
     ring: Option<(Ring, Sprung)>,
@@ -146,8 +147,16 @@ impl Media {
                 ((kit.height - size) / 2.0).round(),
             );
             let (groove, line) = (color(kit.theme.text, 0.17), color(kit.theme.accent, 1.0));
-            let ring = Ring::new(mover, &root, at, size, 0.09 * size, groove, line)?;
-            let x = Sprung::new(ring.visual.cast()?, X, at.0, mover)?;
+            let spot = compositor.CreateContainerVisual()?;
+            place(&spot.cast()?, at.0, at.1, size, size)?;
+            root.Children()?.InsertAtTop(&spot)?;
+            let (drawn, mirror) = kit.mirror(&spot, size, size, true)?;
+            if let Some(mirror) = &mirror {
+                let covered = look.cover.is_some() && look.art != BarArt::Off;
+                mirror.covered(kit, covered)?;
+            }
+            let ring = Ring::new(mover, &drawn, (0.0, 0.0), size, 0.09 * size, groove, line)?;
+            let x = Sprung::new(spot.cast()?, X, at.0, mover)?;
             Ok::<_, windows_core::Error>((ring, x))
         });
         let ring = ring.transpose()?;
@@ -169,6 +178,9 @@ impl Media {
             Y: kit.height,
         })?;
         root.Children()?.InsertAtTop(&row)?;
+        // Its bars are in the ink of the texts, like the rest beside them.
+        let wide = parts.equalizer.unwrap_or_default().width;
+        let (drawn, mirror) = kit.mirror(&row, wide, kit.height, true)?;
         let equalizer = parts.equalizer.unwrap_or_default();
         let mut media = Self {
             controls: [control(0)?, control(1)?, control(2)?],
@@ -176,7 +188,7 @@ impl Media {
             time: sprite(0.0)?.0,
             bars: bars(
                 kit,
-                &row,
+                &drawn,
                 Span {
                     x: 0.0,
                     ..equalizer
@@ -184,6 +196,7 @@ impl Media {
                 bar_size,
             )?,
             bar_size,
+            mirror,
             row: (
                 row.clone(),
                 Sprung::new(row.cast()?, X, equalizer.x.round(), mover)?,
@@ -393,6 +406,10 @@ impl Media {
 
     /// The cover: turned, drained of its colour as it fades, and faded, all in one effect.
     fn cover(&mut self, kit: &Kit, leaving: &mut Leaving) -> Result<()> {
+        if let Some(mirror) = &self.mirror {
+            let covered = self.look.cover.is_some() && self.look.art != BarArt::Off;
+            mirror.covered(kit, covered)?;
+        }
         if let Some(disc) = self.disc.take() {
             leaving.add(&self.root, disc.visual.cast()?, &kit.mover)?;
         }
@@ -501,7 +518,7 @@ impl Media {
     }
 
     fn over(&self, kit: &Kit, shape: CompositionBrush) -> Result<CompositionBrush> {
-        kit.readable(&shape, self.disc.is_some())
+        kit.adapted(&shape, self.disc.is_some())
     }
 
     fn controls(&mut self, kit: &Kit) -> Result<()> {

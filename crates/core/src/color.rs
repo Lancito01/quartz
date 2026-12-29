@@ -148,9 +148,42 @@ pub fn is_steady(theme: &Theme, tint: f32) -> bool {
     }
 }
 
+/// Whether the theme's text is hard to read on glass of this tint with something of this lightness behind it, which is
+/// from 0 to 100 as it looks.
+pub fn hard_to_read(theme: &Theme, tint: f32, lightness: f32) -> bool {
+    let y = if lightness > 8.0 {
+        ((lightness + 16.0) / 116.0).powi(3)
+    } else {
+        lightness / 903.3
+    };
+    let level = if y > 0.003_130_8 {
+        1.055 * y.powf(1.0 / 2.4) - 0.055
+    } else {
+        12.92 * y
+    };
+    let grey = Rgb((level.clamp(0.0, 1.0) * 255.0).round() as u32 * 0x010101);
+    let ground = theme.bg.mix(grey, 1.0 - tint);
+    theme.text.contrast(ground) < 3.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glass_is_hard_to_read_only_when_much_comes_through() {
+        for preset in crate::presets::PRESETS {
+            let against = if preset.is_dark() { 100.0 } else { 0.0 };
+            let with = |tint| hard_to_read(&preset, tint, against);
+            assert!(with(0.0) && !with(1.0), "{}", preset.name);
+            // What's behind that's as dark or light as the theme is no trouble.
+            assert!(
+                !hard_to_read(&preset, 0.0, 100.0 - against),
+                "{}",
+                preset.name
+            );
+        }
+    }
 
     #[test]
     fn mixes_like_css() {

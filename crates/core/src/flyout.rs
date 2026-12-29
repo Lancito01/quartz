@@ -327,6 +327,8 @@ impl Look {
                 *self == other
             }
             (Self::Icon { .. }, Self::Icon { .. }) => true,
+            // Or the wave would start over at each pause.
+            (Self::Flow { .. }, Self::Flow { .. }) => true,
             (Self::Meter { ink, .. }, Self::Meter { ink: other, .. }) => ink == other,
             (Self::Field { size, .. }, Self::Field { size: other, .. }) => size == other,
             // As another one it would fade in over the old one, and both together are brighter.
@@ -842,6 +844,12 @@ mod tests {
         };
         assert!(say("0:01", 9.0).is_like(&say("0:02", 9.0)));
         assert!(!say("0:01", 9.0).is_like(&say("0:01", 8.0)));
+        // A wave that pauses or goes on is the same one, or it would start over.
+        let flow = |moving| Part {
+            look: Look::Flow { moving },
+            ..mute.clone()
+        };
+        assert!(flow(true).is_like(&flow(false)));
         let graph = |up, ink| Part {
             look: Look::Graph {
                 lines: vec![Line {

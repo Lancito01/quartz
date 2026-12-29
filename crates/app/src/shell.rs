@@ -168,6 +168,8 @@ enum Event {
     Icon(Of, Icon),
     /// It got light or dark behind some islands.
     Shades(Vec<Shade>),
+    /// How light it is behind the settings window.
+    PanelShade(Vec<Shade>),
     /// Something moved near the bar.
     Stirred,
     Heights(Heights),
@@ -507,6 +509,8 @@ extern "system" fn panel_proc(
         }
         WM_KILLFOCUS => note(window, Event::Panel(Input::Blur)),
         WM_CLOSE => note(window, Event::Panel(Input::Close)),
+        // What's behind it is another thing where it was put.
+        WM_EXITSIZEMOVE => note(window, Event::Stirred),
         // Whoever drags it means it.
         WM_ENTERSIZEMOVE => {
             HOLDS.set(None);
@@ -796,6 +800,10 @@ struct App {
     /// Tells when to look anew at what's behind the glass, and over what.
     stir: Option<(Stir, Vec<RECT>)>,
     spots: (Vec<Spot>, f32, bool),
+    /// The same for the settings window, on glass: the watcher, where it looks, and how light it was.
+    panel_behind: Option<Behind>,
+    panel_spot: Option<RECT>,
+    panel_light: Option<f32>,
     window: HWND,
     wheel: i32,
     heights: u64,
@@ -986,6 +994,9 @@ pub fn run() -> Result<()> {
         behind: None,
         stir: None,
         spots: Default::default(),
+        panel_behind: None,
+        panel_spot: None,
+        panel_light: None,
         window,
         wheel: 0,
         heights: 0,
@@ -1220,6 +1231,13 @@ impl App {
                     }
                     for flyout in &self.flyouts {
                         flyout.freshen();
+                    }
+                }
+                Event::PanelShade(shades) => {
+                    let light = shades.iter().find_map(|shade| shade.lightness);
+                    if light.is_some() && light != self.panel_light {
+                        self.panel_light = light;
+                        changed = true;
                     }
                 }
                 Event::Shades(shades) => {
@@ -1651,6 +1669,7 @@ impl App {
         }
 
         self.look_behind();
+        self.watch_panel();
         self.keep_fresh();
         self.reserve();
         self.show_flyouts()?;
@@ -1743,6 +1762,59 @@ impl App {
         if let Some(behind) = self.behind.as_ref().filter(|_| new || wanted != self.spots) {
             self.spots = wanted;
             behind.look(self.spots.0.clone(), self.spots.1, self.spots.2);
+        }
+    }
+
+    /// Has what's behind the settings window watched while it's open on glass, to say when its texts get hard to read.
+    fn watch_panel(&mut self) {
+        // Tests say how light it is, as what's there is whatever's on the screen.
+        if let Some(light) = std::env::var("QUARTZ_BEHIND")
+            .ok()
+            .and_then(|light| light.parse().ok())
+        {
+            self.panel_light = self.panel.is_some().then_some(light);
+            return;
+        }
+        let window = self.panel.as_ref().map(|panel| panel.window);
+        let window = window.filter(|window| {
+            self.settings.skin == Skin::Glass
+                && !PRETENDING.get()
+                && !unsafe { IsIconic(*window) }.as_bool()
+        });
+        let spot = window.and_then(|window| {
+            let mut rect = RECT::default();
+            let mut monitor = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            unsafe {
+                GetWindowRect(window, &mut rect).ok()?;
+                let on = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+                GetMonitorInfoW(on, &mut monitor).ok().ok()?;
+            }
+            Some(Spot {
+                id: (window.0 as isize, 0),
+                rect,
+                monitor: monitor.rcMonitor,
+            })
+        });
+        let Some(spot) = spot else {
+            (self.panel_behind, self.panel_spot, self.panel_light) = (None, None, None);
+            return;
+        };
+        if self.panel_behind.is_none() {
+            let (shades, log) = ((self.send)(), self.files.clone());
+            self.panel_behind = Behind::start(
+                move |all| shades(Event::PanelShade(all)),
+                move |text| log.log(&text),
+            );
+            self.panel_spot = None;
+        }
+        if let Some(behind) = &self.panel_behind
+            && self.panel_spot != Some(spot.rect)
+        {
+            self.panel_spot = Some(spot.rect);
+            behind.look(vec![spot], 50.0, false);
         }
     }
 
@@ -2147,6 +2219,7 @@ impl App {
             light: quartz_core::color::theme(self.theme_seen())
                 .map(|theme| theme.is_dark() == self.settings.theme.adaptive_invert),
             problem: self.problem.clone(),
+            behind: self.panel_light,
             monitors: screens::choices(),
             drives: load::drives(),
             keys: self.key_problems(),

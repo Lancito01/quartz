@@ -224,7 +224,9 @@ pub(crate) use group;
 group!(Glass {
     backdrop: Backdrop = Backdrop::Live,
     /** How opaque the tint over the backdrop is: what's behind shows through for all the rest. */
-    tint: f32 = 0.7
+    tint: f32 = 0.7,
+    /// Text on the glass turns light or dark by what's behind it, and isn't only in the theme's colour.
+    adaptive_text: bool = true
 });
 group!(Bar {
     direction: Edge = Edge::Bottom,

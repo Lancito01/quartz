@@ -213,17 +213,23 @@ fn offers_shades(settings: &Settings, light: bool) -> bool {
     several && (settings.adapts() || picked.is_light() == light)
 }
 
-/// Settings of the palette that can't be changed as things are, and why.
+/// Settings of the looks that can't be changed as things are, and why.
 pub fn off(settings: &Settings) -> Vec<(&'static str, &'static str)> {
     let one = "This palette has only one side, so there's nothing to change to";
-    match (settings.can_adapt(), settings.adapts()) {
+    let solid = (settings.skin != Skin::Glass).then_some((
+        "glass.adaptiveText",
+        "Only for glass: on solid, nothing shows through to adapt to",
+    ));
+    let mut off = match (settings.can_adapt(), settings.adapts()) {
         (false, _) => vec![(presets::SIDE, one), ("theme.adaptive", one)],
         (true, true) => vec![(
             presets::SIDE,
             "Adaptive picks this by what's behind the bar",
         )],
         (true, false) => Vec::new(),
-    }
+    };
+    off.extend(solid);
+    off
 }
 
 fn has_workspaces(settings: &Settings) -> bool {
@@ -383,6 +389,12 @@ pub const PAGES: &[Page] = &[
                     row("theme.fontFamily", "Font", "", Control::Fonts),
                     row("theme.fontSize", "Text size", "", pixels(8.0, 32.0)),
                     row("theme.radius", "Roundness", "", pixels(0.0, 50.0)),
+                    row(
+                        "glass.adaptiveText",
+                        "Adaptive font color",
+                        "Light or dark by what's behind it. Off takes less CPU",
+                        Toggle,
+                    ),
                 ],
             },
             // The rows after the colours are only there while one is picked.

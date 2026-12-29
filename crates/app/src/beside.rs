@@ -8,7 +8,9 @@ use quartz_gfx::{
 };
 use quartz_platform::image::Picture;
 use std::sync::Arc;
-use windows::UI::Composition::{CompositionStretch, ContainerVisual, SpriteVisual};
+use windows::UI::Composition::{
+    CompositionBrush, CompositionStretch, ContainerVisual, SpriteVisual,
+};
 use windows_core::{Interface, Result, h};
 use windows_numerics::{Vector2, Vector3};
 
@@ -117,7 +119,15 @@ fn draw(kit: &Kit, visual: &SpriteVisual, look: &Piece) -> Result<f32> {
             let surface = painter.surface(size, size, |canvas| {
                 canvas.icon(*icon, 0.0, 0.0, size, *rgb)
             })?;
-            (painter.brush(&surface)?.cast()?, size, size)
+            let brush: CompositionBrush = painter.brush(&surface)?.cast()?;
+            // What's under the pointer keeps the accent, which says so.
+            let lit = *rgb == kit.theme.accent;
+            let brush = if lit {
+                brush
+            } else {
+                kit.readable(&brush, false)?
+            };
+            (brush, size, size)
         }
         Face::Picture(picture) => {
             let brush = painter.brush(&painter.picture(

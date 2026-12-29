@@ -33,6 +33,8 @@ pub struct Kit {
     pub glass: Option<f32>,
     /// Whether that shows the windows behind, and not only the wallpaper.
     pub live: bool,
+    /// Whether texts turn light or dark by what's behind them.
+    pub adapts: bool,
 }
 
 impl Kit {
@@ -42,6 +44,15 @@ impl Kit {
     /// worked out from what the glass itself is made of, which costs next to nothing. Enough of a tint needs neither, and
     /// on solid islands it's `shape` itself.
     pub fn readable(&self, shape: &CompositionBrush, covered: bool) -> Result<CompositionBrush> {
+        // Over a cover nothing of the theme's can be counted on.
+        if !self.adapts && !covered {
+            return Ok(shape.clone());
+        }
+        self.adapted(shape, covered)
+    }
+
+    /// The same whether that's been turned off or not, as the music's is.
+    pub fn adapted(&self, shape: &CompositionBrush, covered: bool) -> Result<CompositionBrush> {
         if !covered && self.glass.is_none() {
             return Ok(shape.clone());
         }
@@ -79,6 +90,65 @@ impl Kit {
         )?;
         let inputs = [("behind", &behind.cast()?), ("shape", shape)];
         effects::brush(compositor, &effect, &inputs)?.cast()
+    }
+}
+
+/// What's drawn of more than one brush, shown in the ink a text has there.
+pub struct Mirror {
+    visual: SpriteVisual,
+    drawn: CompositionBrush,
+    music: bool,
+}
+
+impl Mirror {
+    pub fn covered(&self, kit: &Kit, covered: bool) -> Result<()> {
+        let brush = if self.music {
+            kit.adapted(&self.drawn, covered)?
+        } else {
+            kit.readable(&self.drawn, covered)?
+        };
+        self.visual.SetBrush(&brush)
+    }
+
+    pub fn visual(&self) -> &SpriteVisual {
+        &self.visual
+    }
+}
+
+impl Kit {
+    /// Where to draw what's to be in the ink of a text, `width` by `height` and shown in `into`. Without glass that's
+    /// `into` itself, as everything keeps its own colour there.
+    pub fn mirror(
+        &self,
+        into: &ContainerVisual,
+        width: f32,
+        height: f32,
+        music: bool,
+    ) -> Result<(ContainerVisual, Option<Mirror>)> {
+        if self.glass.is_none() || !(music || self.adapts) {
+            return Ok((into.clone(), None));
+        }
+        let compositor = &self.mover.compositor;
+        let size = Vector2 {
+            X: width,
+            Y: height,
+        };
+        let holder = compositor.CreateContainerVisual()?;
+        holder.SetSize(size)?;
+        let surface = compositor.CreateVisualSurface()?;
+        surface.SetSourceVisual(&holder)?;
+        surface.SetSourceSize(size)?;
+        let drawn = compositor.CreateSurfaceBrushWithSurface(&surface)?;
+        let visual = compositor.CreateSpriteVisual()?;
+        visual.SetSize(size)?;
+        into.Children()?.InsertAtTop(&visual)?;
+        let mirror = Mirror {
+            visual,
+            drawn: drawn.cast()?,
+            music,
+        };
+        mirror.covered(self, false)?;
+        Ok((holder, Some(mirror)))
     }
 }
 
@@ -605,7 +675,8 @@ impl Sky {
             let surface = kit.painter.surface(size, size, |canvas| {
                 canvas.icon(look.icon, 0.0, 0.0, size, kit.theme.weather)
             })?;
-            self.icon.SetBrush(&kit.painter.brush(&surface)?)?;
+            let brush: CompositionBrush = kit.painter.brush(&surface)?.cast()?;
+            self.icon.SetBrush(&kit.readable(&brush, false)?)?;
             let y = ((kit.height - size) / 2.0).round();
             place(&self.icon.cast()?, 0.0, y, size, size)?;
         }
@@ -651,6 +722,7 @@ pub mod tests {
                 ambient: true,
                 glass: glass.then_some(0.25),
                 live: glass,
+                adapts: true,
             };
             run(&kit, &root, &mut leaving);
             // As the program does after every message. Thousands of visuals left there take seconds to drop.

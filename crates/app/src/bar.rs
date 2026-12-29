@@ -244,6 +244,7 @@ impl Bar {
             ambient: true,
             glass: None,
             live: false,
+            adapts: true,
         };
         let mut bar = Self {
             kit,
@@ -286,6 +287,7 @@ impl Bar {
         };
         self.kit.glass = (settings.skin == Skin::Glass).then_some(settings.glass.tint);
         self.kit.live = settings.glass.backdrop == Backdrop::Live;
+        self.kit.adapts = settings.glass.adaptive_text;
         self.kit.rem = settings.theme.font_size * scale;
         self.kit.ambient = settings.performance.animations == Animations::All;
         self.kit.mover.animate = settings.performance.animations != Animations::None;
