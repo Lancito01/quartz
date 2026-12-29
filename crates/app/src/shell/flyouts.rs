@@ -8,9 +8,9 @@ use crate::{
 };
 use quartz_core::{
     calendar::{self, Calendar, Day},
-    home::Do,
     flyout::{Act, Kind, Sheet},
     graph::History,
+    home::Do,
     layout::Hit,
     media::{self, Players},
     network::{self, Adapter, Reading},
@@ -604,7 +604,7 @@ impl App {
                 let style = media::Style {
                     rem,
                     art: self.settings.media.album_art,
-                    wave: self.settings.media.progress_wave,
+                    progress: self.settings.media.progress,
                 };
                 let shown = self.state.playing.as_ref();
                 let shown = shown.map(|playing| playing.app_id.as_str());

@@ -72,10 +72,7 @@ fn islands_of_every_material_move() {
     for shape in [rounded, hanging, cut] {
         for material in [
             Material::Solid(tint),
-            Material::Live {
-                tint,
-                alpha: 0.5,
-            },
+            Material::Live { tint, alpha: 0.5 },
             Material::Wallpaper {
                 brush: picture.clone(),
                 tint,

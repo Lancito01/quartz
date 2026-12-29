@@ -6,7 +6,7 @@ use crate::hidden::{unfinished, unfinished_setting};
 use crate::keys::Shortcut;
 use crate::presets::{self, Palette};
 use crate::screens::ALL;
-use crate::settings::{BarArt, Gradient, HoverFade, Item, Settings, Show, Skin, WorkspaceStyle};
+use crate::settings::{BarArt, HoverFade, Item, Settings, Show, Skin, WorkspaceStyle};
 use crate::tiling::Layout;
 use serde_json::{Value, json};
 
@@ -239,7 +239,6 @@ fn has_names(settings: &Settings) -> bool {
 fn has_margin(settings: &Settings, side: Side) -> bool {
     let bar = &settings.bar;
     settings.has(side)
-        || bar.gradient != Gradient::Disabled
         // The center is between the two spaces then.
         || (centers(settings) && !bar.keep_middle_centered)
 }
@@ -707,10 +706,10 @@ pub const PAGES: &[Page] = &[
                         ]),
                     ),
                     row(
-                        "media.progressWave",
-                        "Progress in the player as a wave",
+                        "media.progress",
+                        "Progress in the player",
                         "",
-                        Toggle,
+                        Choice(&[("line", "Line"), ("wave", "Wave"), ("bars", "Bars")]),
                     ),
                     row("media.equalizer", "Equalizer", "", Toggle),
                     only(
@@ -1081,6 +1080,16 @@ pub const PAGES: &[Page] = &[
                         "",
                         pixels(0.0, 60.0),
                     ),
+                    row(
+                        "bar.gradient",
+                        "Background fade",
+                        "It takes clicks, where the space between groups lets them through",
+                        Choice(&[
+                            ("disabled", "None"),
+                            ("top", "From the top"),
+                            ("bottom", "From below"),
+                        ]),
+                    ),
                     only(
                         |s| s.reaches_sides(),
                         row(
@@ -1122,35 +1131,6 @@ pub const PAGES: &[Page] = &[
                         "Reserve space for Quartz",
                         "Other windows end where the bar begins, in every program",
                         Toggle,
-                    ),
-                ],
-            },
-            Group {
-                title: "Background",
-                item: None,
-                rows: &[
-                    row(
-                        "bar.gradient",
-                        "Behind the groups",
-                        "It takes clicks, where the space between groups lets them through",
-                        Choice(&[
-                            ("disabled", "None"),
-                            ("top", "From the top"),
-                            ("bottom", "From below"),
-                            ("solid", "Solid"),
-                        ]),
-                    ),
-                    only(
-                        |s| s.bar.gradient != Gradient::Disabled,
-                        row(
-                            "bar.backgroundSpan",
-                            "Reaches",
-                            "",
-                            Choice(&[
-                                ("groups", "Between the margins"),
-                                ("widget", "Side to side"),
-                            ]),
-                        ),
                     ),
                 ],
             },
@@ -1883,7 +1863,6 @@ mod tests {
                 "bar.outerMarginLeft",
                 "bar.outerMarginRight",
                 "bar.keepMiddleCentered",
-                "bar.backgroundSpan",
             ];
             let all = rows().filter(|row| row.is_shown(&settings));
             let all = all.filter_map(|row| paths.iter().position(|path| *path == row.path));
@@ -1906,7 +1885,8 @@ mod tests {
         assert_eq!(shown(uneven, left.clone()), [0, 1, 3]);
         let between = json!({"outerMarginLeft": 40, "keepMiddleCentered": false});
         assert_eq!(shown(between, left), [0, 1, 2, 3]);
-        assert_eq!(shown(json!({"gradient": "solid"}), center), [1, 2, 4]);
+        // The fade behind the groups goes from end to end whatever they are.
+        assert!(shown(json!({"gradient": "top"}), center).is_empty());
     }
 
     #[test]
@@ -1932,8 +1912,12 @@ mod tests {
                 }
             })
         };
-        use crate::settings::{Animations, Dot, Edge, MediaStyle};
+        use crate::settings::{Animations, Dot, Edge, Gradient, MediaStyle};
         assert_eq!(count("skin"), Some(Skin::ALL.len()));
+        assert_eq!(
+            count("media.progress"),
+            Some(crate::settings::Progress::ALL.len())
+        );
         assert_eq!(
             count("glass.backdrop"),
             Some(crate::settings::Backdrop::ALL.len())
@@ -1944,9 +1928,7 @@ mod tests {
         assert_eq!(count("media.style"), Some(MediaStyle::ALL.len()));
         assert_eq!(count("clock.dot"), Some(Dot::ALL.len()));
         assert_eq!(count("bar.hoverFade"), Some(HoverFade::ALL.len()));
-        use crate::settings::BackgroundSpan;
         assert_eq!(count("bar.gradient"), Some(Gradient::ALL.len()));
-        assert_eq!(count("bar.backgroundSpan"), Some(BackgroundSpan::ALL.len()));
         use crate::settings::{AlbumArt, NetworkUnits};
         assert_eq!(count("media.albumArt"), Some(AlbumArt::ALL.len()));
         use crate::settings::LimitCount;

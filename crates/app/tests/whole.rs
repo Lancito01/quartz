@@ -471,12 +471,12 @@ fn shapes(bar: &Running) {
     assert_ne!(at(between, screen.bottom - 20), bar.input());
     // Asked of Windows only in the test below, as it moves the windows of whoever uses the PC.
     assert_eq!(status["reserved"], json!([]));
-    shape(r#","gradient":"solid","height":44,"reserveSpace":true"#);
+    shape(r#","gradient":"top","height":44,"reserveSpace":true"#);
     let status = bar.until("a background", |s| !s["bars"][0]["background"].is_null());
     assert_eq!(status["reserved"], json!([44]));
     assert_eq!(at(between, screen.bottom - 20), bar.input());
-    // Not where the margin is.
-    assert_ne!(at(screen.left + 10, screen.bottom - 20), bar.input());
+    // From end to end, over the space at the side too.
+    assert_eq!(at(screen.left + 10, screen.bottom - 20), bar.input());
 }
 
 /// Windows of others move for a few seconds, so it only runs when asked for:

@@ -29,6 +29,8 @@ use windows_numerics::Vector2;
 /// How the media section should look.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MediaLook {
+    /// Whose this is.
+    pub player: String,
     pub title: String,
     /// How far it is, while that's in place of the title.
     pub time: Option<String>,
@@ -226,6 +228,11 @@ impl Media {
             before.time.is_some() != look.time.is_some(),
         );
         let (reached, touched) = (before.progress != look.progress, before.on != look.on);
+        // How far a cover has turned is its own. Another player's starts straight, and so does anything that isn't to turn.
+        let other = before.player != self.look.player;
+        if other || (recovered && !self.look.spin) {
+            self.table = Turntable::default();
+        }
         if recovered || moved {
             self.cover(kit, leaving)?;
         }
@@ -255,7 +262,7 @@ impl Media {
         if replayed || redanced {
             self.dance(kit)?;
         }
-        self.turn(kit, recovered || moved)
+        self.turn(kit, other || recovered || moved)
     }
 
     /// Moves everything to where it is now, and shows what's there.
@@ -783,6 +790,7 @@ mod tests {
                     pixels: vec![128; 8 * 8 * 4],
                 });
                 let look = MediaLook {
+                    player: "a".into(),
                     title: "A song".into(),
                     time: None,
                     progress: 0.1,
@@ -826,6 +834,21 @@ mod tests {
                     let new = Media::new(kit, root, next, table, leaving).unwrap();
                     assert_eq!(seen(&new), (true, time.is_some()));
                     assert_eq!(new.time.Size().unwrap().X > 0.0, time.is_some());
+                }
+                // A turned cover isn't handed on to another player, or to what stays straight.
+                for (player, spin) in [("b", true), ("c", false)] {
+                    let mut turning = MediaLook {
+                        playing: true,
+                        spin: true,
+                        ..look.clone()
+                    };
+                    media.update(kit, turning.clone(), leaving).unwrap();
+                    assert!(media.table.turning());
+                    (turning.player, turning.spin) = (player.into(), spin);
+                    turning.playing = false;
+                    media.update(kit, turning, leaving).unwrap();
+                    let turned = (media.table.turning(), media.table.start_angle());
+                    assert_eq!(turned, (false, 0.0), "{player}");
                 }
                 let round = matches!(style, MediaStyle::Pill | MediaStyle::Tucked);
                 assert_eq!(media.ring.is_some(), round);

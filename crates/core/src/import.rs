@@ -305,9 +305,8 @@ fn upgraded(mut given: Map<String, Value>, version: u64) -> Vec<(String, Value)>
 }
 
 /// Those with the same name and values in both.
-const SAME: [&str; 71] = [
+const SAME: [&str; 69] = [
     "bar.gradient",
-    "bar.backgroundSpan",
     "bar.attachSides",
     "bar.keepMiddleCentered",
     "bar.hoverFade",
@@ -353,7 +352,6 @@ const SAME: [&str; 71] = [
     "media.equalizer",
     "media.appIcon",
     "media.scrollSessions",
-    "media.progressWave",
     "media.albumArt",
     "media.barArt",
     "media.barArtSpin",
@@ -478,6 +476,16 @@ fn neosofts(
     for (path, value) in all.iter().filter(known_here) {
         let path = path.as_str();
         if pair && path == "theme.preset" {
+            continue;
+        }
+        // Its wave is the one that flows.
+        if path == "media.progressWave" {
+            let kind = match value {
+                Value::Bool(true) => "wave".into(),
+                Value::Bool(false) => "line".into(),
+                other => other.clone(),
+            };
+            set(&mut plan, path, "media.progress", kind);
             continue;
         }
         if SAME.contains(&path) {

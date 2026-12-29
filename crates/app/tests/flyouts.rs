@@ -530,8 +530,11 @@ fn the_player_opens_from_its_title_and_does_what_is_asked() {
     for art in ["off", "small", "large"] {
         bar.set("media.albumArt", art);
     }
-    bar.set("media.progressWave", "true");
-    std::thread::sleep(Duration::from_millis(200));
+    for progress in ["bars", "wave"] {
+        bar.set("media.progress", progress);
+        std::thread::sleep(Duration::from_millis(700));
+        bar.picture(progress);
+    }
     key(window, VK_ESCAPE);
     closed(&bar, window);
 
@@ -1526,7 +1529,11 @@ fn the_calendar_shows_the_events_of_a_file() {
             .map(|p| p["name"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    assert!(!names(&bar.status(), "on ").iter().any(|name| name.contains(" event")));
+    assert!(
+        !names(&bar.status(), "on ")
+            .iter()
+            .any(|name| name.contains(" event"))
+    );
     // Chosen while it's open.
     bar.set("clock.calendars", file.to_str().unwrap());
     let status = bar.until("today's events", |s| names(s, "event ").len() == 3);
@@ -1539,7 +1546,10 @@ fn the_calendar_shows_the_events_of_a_file() {
     assert!(today[2].contains("Volleyball"), "tomorrow's: {today:?}");
     // Today, and every Tuesday and Thursday from the 1st to January 10th.
     let busy = names(&status, "on ");
-    assert_eq!(busy.iter().filter(|name| name.contains("event")).count(), 13);
+    assert_eq!(
+        busy.iter().filter(|name| name.contains("event")).count(),
+        13
+    );
     for (case, skin, theme) in [
         ("neosoft-dark", "solid", "nord"),
         ("glass-light", "glass", "rose-pine-dawn"),
@@ -1613,7 +1623,10 @@ fn the_calendar_takes_events_of_ones_own() {
         let days = parts(s, "on ").into_iter();
         days.filter_map(|name| {
             let count = name.split(" event").next()?.rsplit(", ").next()?;
-            count.parse::<usize>().ok().filter(|_| name.contains(" event"))
+            count
+                .parse::<usize>()
+                .ok()
+                .filter(|_| name.contains(" event"))
         })
         .sum::<usize>()
     };
@@ -1636,7 +1649,9 @@ fn the_calendar_takes_events_of_ones_own() {
     for (title, color) in [("Lunch", 0), ("Gym", 1), ("Call", 5)] {
         make(title, "9:30", color);
         click("event save");
-        bar.until(title, |s| parts(s, "event ").iter().any(|n| n.ends_with(title)));
+        bar.until(title, |s| {
+            parts(s, "event ").iter().any(|n| n.ends_with(title))
+        });
     }
     assert_eq!(dots(&bar.status()), 8);
     bar.picture("dots");

@@ -23,8 +23,8 @@ use quartz_core::{
     limits::Ring,
     presets::Theme,
     settings::{
-        AdaptiveBy, Animations, Backdrop, BackgroundSpan, BarArt, Edge, Gradient, Item, LimitCount,
-        MediaStyle, Settings, Skin,
+        AdaptiveBy, Animations, Backdrop, BarArt, Edge, Gradient, Item, LimitCount, MediaStyle,
+        Settings, Skin,
     },
     tiling::{Spot, layouts::Size, map::map},
     turntable::Turntable,
@@ -603,7 +603,6 @@ impl Bar {
         let parts = match self.settings.bar.gradient {
             Gradient::Top => [1.0, 0.0],
             Gradient::Bottom => [0.0, 1.0],
-            Gradient::Solid => [1.0; 2],
             Gradient::Disabled => [0.0; 2],
         };
         parts.map(|part| color(rgb, alpha * part))
@@ -627,7 +626,6 @@ impl Bar {
             }
             return Ok(());
         }
-        let bar = &self.settings.bar;
         let compositor = &mover.compositor;
         let brush = compositor.CreateLinearGradientBrush()?;
         brush.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
@@ -649,30 +647,6 @@ impl Bar {
             span.width,
             self.kit.height,
         )?;
-        if bar.background_span == BackgroundSpan::Groups && !bar.attach_sides {
-            // A pixel inside the islands' own curves, or its soft edge shows around theirs.
-            let radius = self.kit.painter.px(self.settings.radius()) - 1.0;
-            let corner = |rounded: bool| {
-                let radius = if rounded { radius } else { 0.0 };
-                Vector2 {
-                    X: radius,
-                    Y: radius,
-                }
-            };
-            let free = |edge| !bar.attached || bar.direction != edge;
-            let (top, bottom) = (free(Edge::Top), free(Edge::Bottom));
-            let inside = |free: bool| if free { 1.0 } else { 0.0 };
-            visual.SetClip(&compositor.CreateRectangleClipWithSidesAndRadius(
-                1.0,
-                inside(top),
-                span.width - 1.0,
-                self.kit.height - inside(bottom),
-                corner(top),
-                corner(top),
-                corner(bottom),
-                corner(bottom),
-            )?)?;
-        }
         visual.SetOpacity(0.0)?;
         let to = self.faded.map_or(1.0, |(_, opacity)| opacity);
         mover.ease(&visual.cast()?, OPACITY, to, 0.2)?;
@@ -1299,6 +1273,7 @@ impl Bar {
         let line = playing.timeline;
         let now = ticks();
         Some(MediaLook {
+            player: playing.app_id.clone(),
             title: playing.title.clone(),
             time: line
                 .filter(|_| time)

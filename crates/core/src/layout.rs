@@ -2,7 +2,7 @@
 
 use crate::hidden::are_joinable;
 use crate::settings::{
-    BackgroundSpan, BarArt, Date, Dot, Gradient, Item, MediaStyle, Settings, Show, WorkspaceStyle,
+    BarArt, Date, Dot, Gradient, Item, MediaStyle, Settings, Show, WorkspaceStyle,
 };
 use crate::tiling::map;
 use std::ops::Range;
@@ -788,15 +788,9 @@ pub fn places(settings: &Settings, bar_width: f32, content: &Content) -> Places 
         clock: clock(settings, content, room).0,
         tray: tray(rem, content).0,
         curves: curves.clone(),
-        background: (bar.gradient != Gradient::Disabled).then(|| match bar.background_span {
-            BackgroundSpan::Widget => Span {
-                x: 0.0,
-                width: bar_width,
-            },
-            BackgroundSpan::Groups => Span {
-                x: bar.outer_margin_left,
-                width: (bar_width - bar.outer_margin_left - bar.outer_margin_right).max(0.0),
-            },
+        background: (bar.gradient != Gradient::Disabled).then_some(Span {
+            x: 0.0,
+            width: bar_width,
         }),
         ..Places::default()
     };
@@ -1848,10 +1842,9 @@ mod tests {
             places.background.map(|span| (span.x, span.end()))
         };
         assert_eq!(background("{}"), None);
-        let margins = r#""gradient":"solid","outerMarginLeft":10,"outerMarginRight":30"#;
-        assert_eq!(background(&format!("{{{margins}}}")), Some((10.0, 970.0)));
-        let wide = format!(r#"{{{margins},"backgroundSpan":"widget"}}"#);
-        assert_eq!(background(&wide), Some((0.0, 1000.0)));
+        // The spaces at the sides are for the islands alone.
+        let margins = r#"{"gradient":"top","outerMarginLeft":10,"outerMarginRight":30}"#;
+        assert_eq!(background(margins), Some((0.0, 1000.0)));
     }
 
     #[test]

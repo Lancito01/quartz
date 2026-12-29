@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     color::Rgb,
-    settings::{AdaptiveBy, Skin},
+    settings::{AdaptiveBy, Progress, Skin},
 };
 
 fn none(_: &str) -> bool {
@@ -27,11 +27,28 @@ fn left(plan: &Plan, path: &str) -> bool {
 }
 
 #[test]
+fn a_wave_stays_the_one_it_was() {
+    let taken = |text: &str| Settings::read(text).0.media.progress;
+    // Quartz's own toggle was the bars.
+    assert_eq!(taken(r#"{"media":{"progressWave":true}}"#), Progress::Bars);
+    assert_eq!(taken(r#"{"media":{"progressWave":false}}"#), Progress::Line);
+    let edited = Settings::edit(
+        r#"{"media":{"progressWave":true}}"#,
+        "media.equalizer",
+        false.into(),
+    );
+    assert_eq!(taken(&edited.unwrap()), Progress::Bars);
+    // neosoft's was what flows.
+    let file = br#"{"version":2,"media":{"progressWave":true}}"#;
+    let plan = plan(file, "{}", &|_| true).unwrap();
+    assert_eq!(taken(&plan.text), Progress::Wave, "{:?}", plan.left_out);
+}
+
+#[test]
 fn every_setting_of_the_same_name_is_taken() {
     // Each with another value than Quartz starts with.
-    let given: [(&str, Value); 70] = [
-        ("bar.gradient", "solid".into()),
-        ("bar.backgroundSpan", "widget".into()),
+    let given: [(&str, Value); 68] = [
+        ("bar.gradient", "top".into()),
         ("bar.attachSides", false.into()),
         ("bar.keepMiddleCentered", false.into()),
         ("bar.hoverFade", "always".into()),
@@ -77,7 +94,6 @@ fn every_setting_of_the_same_name_is_taken() {
         ("media.equalizer", false.into()),
         ("media.appIcon", false.into()),
         ("media.scrollSessions", false.into()),
-        ("media.progressWave", true.into()),
         ("media.albumArt", "off".into()),
         ("media.barArt", "left".into()),
         ("media.barArtSpin", false.into()),

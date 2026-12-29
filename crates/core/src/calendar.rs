@@ -400,7 +400,9 @@ fn grid(
 fn dots(column: &mut Column, day: i64, (middle, y): (f32, f32), wide: f32, on: &[u8]) {
     let rem = column.rem;
     let (size, gap) = (0.34 * rem, 0.14 * rem);
-    let fits = ((wide - 0.4 * rem + gap) / (size + gap)).floor().clamp(1.0, 6.0) as usize;
+    let fits = ((wide - 0.4 * rem + gap) / (size + gap))
+        .floor()
+        .clamp(1.0, 6.0) as usize;
     let more = on.len() > fits;
     let shown = if more { fits - 1 } else { on.len() };
     let places = shown + usize::from(more);
@@ -500,25 +502,26 @@ fn list(column: &mut Column, day: Day, today: Day, words: &impl Words, agenda: &
     let (x, wide) = (tile.x + PAD * rem, tile.width - 2.0 * PAD * rem);
     let (mut events, mut headings) = (0, 0);
     // At the right of a line, as high as most of it.
-    let button = |column: &mut Column, id: &str, line: Rect, width: f32, say: [&str; 2], does: Do| {
-        let [label, name] = say;
-        let rect = Rect::new(line.end() - width, line.y, width, 1.5 * rem);
-        let look = Look::Button {
-            sign: Some(if does == Do::UndoEvent {
-                Sign::Restart
-            } else {
-                Sign::Add
-            }),
-            label: label.into(),
-            lit: Some(Ink::Accent),
+    let button =
+        |column: &mut Column, id: &str, line: Rect, width: f32, say: [&str; 2], does: Do| {
+            let [label, name] = say;
+            let rect = Rect::new(line.end() - width, line.y, width, 1.5 * rem);
+            let look = Look::Button {
+                sign: Some(if does == Do::UndoEvent {
+                    Sign::Restart
+                } else {
+                    Sign::Add
+                }),
+                label: label.into(),
+                lit: Some(Ink::Accent),
+            };
+            column.put(Part {
+                name: name.into(),
+                role: Role::Button,
+                act: Some(Act::Home(does)),
+                ..part(id, rect, look)
+            });
         };
-        column.put(Part {
-            name: name.into(),
-            role: Role::Button,
-            act: Some(Act::Home(does)),
-            ..part(id, rect, look)
-        });
-    };
     for (at, line) in lines.into_iter().enumerate() {
         let mut rect = Rect::new(x, tile.y + (0.5 + ROW * at as f32) * rem, wide, ROW * rem);
         let (id, name, rect, look) = match line {
@@ -528,7 +531,14 @@ fn list(column: &mut Column, day: Day, today: Day, words: &impl Words, agenda: &
                 if headings == 1 && agenda.own.is_some() {
                     let width = 5.6 * rem;
                     let add = ["Event", "Add an event"];
-                    button(column, "add event", rect, width, add, Do::NewEvent(day.number()));
+                    button(
+                        column,
+                        "add event",
+                        rect,
+                        width,
+                        add,
+                        Do::NewEvent(day.number()),
+                    );
                     rect.width -= width + 0.3 * rem;
                 }
                 let look = lay::bold(&title, SMALL * rem, Ink::Quiet);
@@ -567,8 +577,7 @@ fn list(column: &mut Column, day: Day, today: Day, words: &impl Words, agenda: &
                     let edit = format!("Edit {name}");
                     let act = Act::Home(Do::OpenEvent(entry.own));
                     let open = format!("{id} open");
-                    let mut press =
-                        lay::press(&open, whole, whole, rem, edit, Role::Button, act);
+                    let mut press = lay::press(&open, whole, whole, rem, edit, Role::Button, act);
                     if let Look::Press { radius, .. } = &mut press.look {
                         *radius = 0.6 * rem;
                     }
@@ -588,13 +597,7 @@ fn list(column: &mut Column, day: Day, today: Day, words: &impl Words, agenda: &
 }
 
 /// Where an event is made or changed, in the place of the list.
-fn editor(
-    column: &mut Column,
-    words: &impl Words,
-    desk: &Desk,
-    state: &State,
-    draft: &Draft,
-) {
+fn editor(column: &mut Column, words: &impl Words, desk: &Desk, state: &State, draft: &Draft) {
     let rem = column.rem;
     let (field, chip, swatch, button) = (2.3 * rem, 1.9 * rem, 1.7 * rem, 2.0 * rem);
     let (pad, apart) = (PAD * rem, 0.6 * rem);
@@ -645,7 +648,15 @@ fn editor(
     let time = Rect::new(x, y, 7.0 * rem, field);
     let which = Which::EventTime;
     let name = "Time, empty for all day";
-    line(column, "event time", time, which, name, "All day", draft.wrong);
+    line(
+        column,
+        "event time",
+        time,
+        which,
+        name,
+        "All day",
+        draft.wrong,
+    );
     let (said, ink) = if draft.wrong {
         ("Like 9:30 or 2 pm", Ink::Alert)
     } else {
@@ -713,12 +724,33 @@ fn editor(
             Repeat::Never => "Delete the event",
             _ => "Delete every time of the event",
         };
-        put("event delete", x, "Delete", name, Do::DeleteEvent, Some(Ink::Alert));
+        put(
+            "event delete",
+            x,
+            "Delete",
+            name,
+            Do::DeleteEvent,
+            Some(Ink::Alert),
+        );
     }
     let cancel = end - 2.0 * width - gap;
-    put("event cancel", cancel, "Cancel", "Cancel", Do::CancelEvent, None);
+    put(
+        "event cancel",
+        cancel,
+        "Cancel",
+        "Cancel",
+        Do::CancelEvent,
+        None,
+    );
     let accent = Some(Ink::Accent);
-    put("event save", end - width, "Save", "Save the event", Do::SaveEvent, accent);
+    put(
+        "event save",
+        end - width,
+        "Save",
+        "Save the event",
+        Do::SaveEvent,
+        accent,
+    );
 }
 
 /// What a key does here, by the number Windows has for it, whatever has the focus: the arrows to the sides and the page keys

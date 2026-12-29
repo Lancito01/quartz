@@ -2318,6 +2318,14 @@ impl App {
                     (&raw const round).cast(),
                     size_of_val(&round) as u32,
                 )?;
+                // Windows draws nothing of what's behind while it plays its own opening, so the window came without its
+                // glass first.
+                DwmSetWindowAttribute(
+                    window,
+                    DWMWA_TRANSITIONS_FORCEDISABLED,
+                    (&raw const on).cast(),
+                    size_of_val(&on) as u32,
+                )?;
                 // Makes Windows ask for the frame again.
                 SetWindowPos(
                     window,

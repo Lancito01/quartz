@@ -278,6 +278,10 @@ pub enum Look {
         off: bool,
     },
     Line,
+    /// A line too, which waves behind the value and flows back from it while it's `moving`.
+    Flow {
+        moving: bool,
+    },
     /// How full something is, from 0 to 1.
     Meter {
         share: f32,

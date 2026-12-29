@@ -5,7 +5,7 @@ use crate::{
     lay::{APART, CORNER, Column, PAD, SMALL, TITLE, aligned, part, press, text},
     panel::Rect,
     players::{Timeline, clock},
-    settings::AlbumArt,
+    settings::{AlbumArt, Progress},
 };
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -54,8 +54,7 @@ pub struct Style {
     /// The font size.
     pub rem: f32,
     pub art: AlbumArt,
-    /// The progress as a wave.
-    pub wave: bool,
+    pub progress: Progress,
 }
 
 impl Players {
@@ -238,7 +237,7 @@ impl Players {
         on: Option<bool>,
         ticks: i64,
     ) {
-        let Style { rem, wave, .. } = style;
+        let Style { rem, progress, .. } = style;
         // One without a cover keeps its icon, whatever the setting.
         let (art, key) = match &player.cover {
             Some(key) if style.art != AlbumArt::Off => (style.art, Some(key.clone())),
@@ -254,7 +253,10 @@ impl Players {
         let words = (NAME + lines * LINE) * rem;
         let slider = player
             .line
-            .map_or(0.0, |_| if wave { WAVE } else { RAIL } * rem);
+            .map_or(0.0, |_| match progress {
+                Progress::Bars => BARS,
+                _ => RAIL,
+            } * rem);
         let picture = match art {
             AlbumArt::Background => 0.0,
             AlbumArt::Off | AlbumArt::Small => PICTURE * rem,
@@ -406,7 +408,11 @@ impl Players {
                 ..part(
                     &id("position"),
                     rect,
-                    if wave { Look::Wave { off } } else { Look::Line },
+                    match progress {
+                        Progress::Line => Look::Line,
+                        Progress::Wave => Look::Flow { moving: !off },
+                        Progress::Bars => Look::Wave { off },
+                    },
                 )
             });
             for (name, said, from, align) in [
@@ -462,7 +468,7 @@ impl Players {
 const NAME: f32 = 1.55;
 const LINE: f32 = 1.2;
 const RAIL: f32 = 1.5;
-const WAVE: f32 = 2.5;
+const BARS: f32 = 2.5;
 const TIME: f32 = 3.2;
 const PICTURE: f32 = 3.4;
 /// The least and the most a large cover measures.
@@ -505,7 +511,7 @@ mod tests {
         Style {
             rem: 14.0,
             art,
-            wave: false,
+            progress: Progress::Line,
         }
     }
 
@@ -578,8 +584,11 @@ mod tests {
             ..player("live")
         };
         for art in AlbumArt::ALL.iter().copied() {
-            for wave in [false, true] {
-                let look = Style { wave, ..style(art) };
+            for progress in Progress::ALL.iter().copied() {
+                let look = Style {
+                    progress,
+                    ..style(art)
+                };
                 let sheet = all.sheet(look, Some("b"), 0);
                 let clicks: Vec<_> = sheet.parts.iter().filter(|p| p.act.is_some()).collect();
                 // To show it, the position, and three buttons for each, but for what two of them don't have.

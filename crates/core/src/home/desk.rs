@@ -244,9 +244,8 @@ impl Desk {
 
     /// Closes the editor without keeping anything.
     fn drop_draft(&mut self) {
-        let of_draft = |(which, _): &(Which, Field)| {
-            matches!(which, Which::EventTitle | Which::EventTime)
-        };
+        let of_draft =
+            |(which, _): &(Which, Field)| matches!(which, Which::EventTitle | Which::EventTime);
         if self.typing.as_ref().is_some_and(of_draft) {
             self.typing = None;
         }
@@ -257,7 +256,9 @@ impl Desk {
         // A click anywhere else is done with what's typed.
         let mut changed = match does {
             // These go on with what's typed.
-            Do::Type(_) | Do::Start | Do::MoveEvent(_) | Do::SetRepeat(_) | Do::SetColor(_) => false,
+            Do::Type(_) | Do::Start | Do::MoveEvent(_) | Do::SetRepeat(_) | Do::SetColor(_) => {
+                false
+            }
             _ => self.finish(state),
         };
         if !matches!(
@@ -644,7 +645,10 @@ mod tests {
         assert_eq!(panel.desk.text(Which::EventTime, &panel.state), "09:30");
         panel.act(Do::MoveEvent(20_901));
         assert!(panel.act(Do::SaveEvent));
-        assert_eq!((panel.state.events.len(), panel.state.events[0].day), (1, 20_901));
+        assert_eq!(
+            (panel.state.events.len(), panel.state.events[0].day),
+            (1, 20_901)
+        );
         panel.act(Do::OpenEvent(kept.id));
         panel.act(Do::Type(Which::EventTitle));
         panel.desk.insert(" day");
@@ -656,7 +660,13 @@ mod tests {
         // Nothing typed is all day, without a title it still has one.
         panel.act(Do::NewEvent(5));
         assert!(panel.act(Do::SaveEvent));
-        assert_eq!((panel.state.events[1].title.as_str(), panel.state.events[1].at), ("Event", None));
+        assert_eq!(
+            (
+                panel.state.events[1].title.as_str(),
+                panel.state.events[1].at
+            ),
+            ("Event", None)
+        );
         assert_ne!(panel.state.events[0].id, panel.state.events[1].id);
     }
 

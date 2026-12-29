@@ -3,7 +3,6 @@
 
 pub use crate::arrangement::Arrangement;
 use crate::arrangement::{Side, from_before, without_gone, written};
-use std::collections::BTreeMap;
 use crate::hidden::seen_sides;
 use crate::{
     color::theme,
@@ -17,6 +16,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 macro_rules! choice {
     ($(#[$meta:meta])* $name:ident { $($(#[$inner:meta])* $variant:ident),+ $(,)? }) => {
@@ -57,11 +57,17 @@ choice!(Edge {
 });
 choice!(
     /// The background behind the islands, and where it's the strongest.
-    Gradient { Top, Bottom, Solid, #[default] Disabled }
+    Gradient {
+        /// There used to be an even one too.
+        #[serde(alias = "solid")]
+        Top,
+        Bottom,
+        #[default] Disabled
+    }
 );
 choice!(
-    /// From the outer end of one island to that of the other, margins aside, or over the whole width.
-    BackgroundSpan { #[default] Groups, Widget }
+    /// How far it is on the flyout: a thin line, one that flows as a wave behind the playhead, or a row of bars.
+    Progress { #[default] Line, Wave, Bars }
 );
 choice!(
     /// When an island fades under the pointer, to see what's behind it.
@@ -238,7 +244,6 @@ group!(Bar {
     /// What of the islands in the center is in the exact center, with the rest around it.
     pin_to_center: Option<Item> = None,
     gradient: Gradient = Gradient::Disabled,
-    background_span: BackgroundSpan = BackgroundSpan::Groups,
     /// `all`, `primary`, or a name like `\\.\DISPLAY2`.
     monitor: String = "all".into(),
     /// What only the main monitor's bar has, when there's more than one bar.
@@ -343,8 +348,8 @@ group!(Media {
     /// The wheel goes through the players, when there's more than one.
     scroll_sessions: bool = true,
     album_art: AlbumArt = AlbumArt::Background,
-    /// The progress on the flyout as a wave.
-    progress_wave: bool = false,
+    /// The progress on the flyout.
+    progress: Progress = Progress::Line,
     bar_art: BarArt = BarArt::Right,
     bar_art_spin: bool = true,
     /// Spins it for videos too, and not only for music.
@@ -478,8 +483,9 @@ impl Keyboard {
 }
 
 /// Settings there used to be. A file from before can still have them, and nothing is wrong with it then.
-const GONE: [&str; 5] = [
+const GONE: [&str; 6] = [
     "bar.tips",
+    "bar.backgroundSpan",
     "workspaces.showDirection",
     "sections.tiling",
     "sections.home",
@@ -544,6 +550,7 @@ impl Settings {
         let given = without_gone(given);
         let (mut given, mut ignored) = from_before(&given).unwrap_or((given, Vec::new()));
         by_theme(&mut given);
+        by_progress(&mut given);
         apply(&mut all, &given, &mut Vec::new(), &mut ignored);
         let mut settings: Self = serde_json::from_value(all).expect("each value was tried");
         // Only all parts together say how many groups there are.
@@ -572,6 +579,7 @@ impl Settings {
         if let Value::Object(given) = document {
             let mut given = without_gone(given);
             by_theme(&mut given);
+            by_progress(&mut given);
             document = Value::Object(given);
         }
         // A colour is one of the theme that's picked.
@@ -751,7 +759,7 @@ impl Settings {
         };
         like.media = Media {
             album_art: other.media.album_art,
-            progress_wave: other.media.progress_wave,
+            progress: other.media.progress,
             ..like.media
         };
         like == *other
@@ -845,6 +853,21 @@ fn by_theme(given: &mut Map<String, Value>) {
             .entry(picked.clone())
             .or_insert_with(|| Value::Object(Map::new()));
         of[name.as_str()] = value;
+    }
+}
+
+/// The progress on the flyout was a toggle once, and on it was the bars.
+fn by_progress(given: &mut Map<String, Value>) {
+    let Some(Value::Object(media)) = given.get_mut("media") else {
+        return;
+    };
+    if let Some(&Value::Bool(on)) = media.get("progressWave") {
+        media.remove("progressWave");
+        if on {
+            media
+                .entry("progress")
+                .or_insert_with(|| "bars".to_owned().into());
+        }
     }
 }
 
@@ -1183,7 +1206,9 @@ mod tests {
     #[test]
     fn invert_behavior_takes_the_other_side() {
         let with = |invert| {
-            let text = format!(r#"{{"theme":{{"preset":"nord","adaptive":true,"adaptiveInvert":{invert}}}}}"#);
+            let text = format!(
+                r#"{{"theme":{{"preset":"nord","adaptive":true,"adaptiveInvert":{invert}}}}}"#
+            );
             let settings = Settings::read(&text).0;
             [false, true].map(|light| settings.theme_over(Some(light)).name)
         };

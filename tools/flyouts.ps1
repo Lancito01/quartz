@@ -35,7 +35,7 @@ ConvertTo-Json -Compress -Depth 4 @{ processor = 23; speed = 3500; cores = 8; th
     history = @(0..60 | ForEach-Object { , @((8 + 15 * [Math]::Exp(-[Math]::Pow(($_ - 40) / 9, 2))), 62) }); disks = $drives
     processes = @(, @('browser', 14, 12.4, 3GB)) + @(, @('editor', 1, 6.1, 1GB)); name = 'EXAMPLE-PC'; system = 'Windows 11 Pro'; uptime = 273600 } | Set-Content "$Out\system.json"
 & "$PSScriptRoot\alone.ps1" {
-    $art = 'media.albumArt=background', 'media.albumArt=background,media.progressWave=true', 'media.albumArt=small', 'media.albumArt=large'
+    $art = 'media.albumArt=background', 'media.albumArt=background,media.progress=wave', 'media.albumArt=small', 'media.albumArt=large'
     foreach ($at in 0..3) {
         & "$PSScriptRoot\flyout.ps1" "$Out\volume$($at + 1).png" -Section volume -Devices $devices -Exe $Exe -Set ("$($looks[$at]),volume.wave=$($at -eq 1)".ToLower() -split ',')
         & "$PSScriptRoot\flyout.ps1" "$Out\player$($at + 1).png" -Section media -Playing $playing -Exe $Exe -Set ("$($looks[$at]),$($art[$at])" -split ',')

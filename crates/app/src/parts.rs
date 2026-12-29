@@ -17,7 +17,7 @@ use quartz_core::{
 };
 use quartz_gfx::{
     color, effects,
-    moves::{Mover, OPACITY, Sprung, X, scroll},
+    moves::{Mover, OPACITY, Sprung, X, scroll, time},
     paint::{Icon, Painter},
     shapes::Round,
 };
@@ -26,8 +26,8 @@ use std::{collections::HashMap, sync::Arc};
 use windows::UI::{
     Color,
     Composition::{
-        CompositionBrush, CompositionPropertySet, CompositionStretch, CompositionSurfaceBrush,
-        ContainerVisual, SpriteVisual, Visual,
+        AnimationIterationBehavior, CompositionBrush, CompositionPropertySet, CompositionStretch,
+        CompositionSurfaceBrush, ContainerVisual, SpriteVisual, Visual,
     },
 };
 use windows_core::{HSTRING, Interface, Result, h};
@@ -124,6 +124,9 @@ const SWELL: f32 = 0.16;
 /// How thick the line is, and its handle when it's small and when someone's on it, by the font size.
 const LINE: f32 = 0.3;
 const KNOB: [f32; 2] = [0.75, 1.05];
+/// The smaller one of the wave, and how many frames its second has.
+const DOT: [f32; 2] = [0.45, 0.75];
+const FRAMES: usize = 40;
 /// How much of the ground is over a cover where it shows the most, for all of it and for a hint of its colours.
 const SCRIM: f32 = 0.5;
 const HINT: f32 = 0.72;
@@ -138,6 +141,7 @@ pub fn inset(part: &Part, rem: f32) -> f32 {
         Look::Bar { .. } => part.rect.height / 2.0,
         Look::Wave { .. } => BEAD.0 / 2.0 * rem,
         Look::Line => KNOB[0] / 2.0 * rem,
+        Look::Flow { .. } => DOT[0] / 2.0 * rem,
         _ => 0.0,
     }
 }
@@ -1070,6 +1074,11 @@ fn paint(kit: &Kit, root: &ContainerVisual, part: &Part) -> Result<Face> {
             let swell = line(kit, root, whole, &value)?;
             Face::Line(value, swell)
         }
+        Look::Flow { moving } => {
+            let value = Value::new(kit, part)?;
+            let swell = flow(kit, root, whole, *moving, &value)?;
+            Face::Line(value, swell)
+        }
         Look::Meter { share, ink } => {
             kit.round(root, whole, radius, (theme.text, TRACK))?;
             if *share > 0.0 {
@@ -1335,7 +1344,7 @@ fn bar(
 
 /// Gives how far its handle has swollen, for that to be changed.
 fn line(kit: &Kit, root: &ContainerVisual, whole: Rect, value: &Value) -> Result<Sprung> {
-    let (mover, compositor, accent) = (&kit.mover, &kit.mover.compositor, kit.theme.accent);
+    let accent = kit.theme.accent;
     let tall = LINE * kit.rem;
     let groove = Rect::new(0.0, (whole.height - tall) / 2.0, whole.width, tall);
     kit.round(root, groove, tall / 2.0, (kit.theme.text, 1.3 * TRACK))?;
@@ -1345,12 +1354,24 @@ fn line(kit: &Kit, root: &ContainerVisual, whole: Rect, value: &Value) -> Result
         kit.px(whole.width) - 2.0 * inset
     );
     fill(kit, root, groove, (accent, accent), ["0", &middle], value)?;
+    knob(kit, root, whole, KNOB, &middle, value)
+}
 
+/// The round handle of a line, `sizes` wide without and with the pointer, at `middle`.
+fn knob(
+    kit: &Kit,
+    root: &ContainerVisual,
+    whole: Rect,
+    sizes: [f32; 2],
+    middle: &str,
+    value: &Value,
+) -> Result<Sprung> {
+    let (mover, compositor, accent) = (&kit.mover, &kit.mover.compositor, kit.theme.accent);
     let swell = compositor.CreatePropertySet()?;
     swell.InsertScalar(h!("S"), 0.0)?;
     let knob = compositor.CreateSpriteVisual()?;
     knob.SetBrush(&compositor.CreateColorBrushWithColor(color(accent, 1.0))?)?;
-    let big = kit.px(KNOB[1] * kit.rem);
+    let big = kit.px(sizes[1] * kit.rem);
     let corner = Vector2 {
         X: big / 2.0,
         Y: big / 2.0,
@@ -1378,12 +1399,97 @@ fn line(kit: &Kit, root: &ContainerVisual, whole: Rect, value: &Value) -> Result
         &format!("{middle} - {:.1}", big / 2.0),
         &refs[..1],
     )?;
-    let size = format!("Lerp({:.3}, 1, s.S)", KNOB[0] / KNOB[1]);
+    let size = format!("Lerp({:.3}, 1, s.S)", sizes[0] / sizes[1]);
     for axis in [h!("Scale.X"), h!("Scale.Y")] {
         mover.bind(&knob.cast()?, axis, &size, &refs[1..])?;
     }
     root.Children()?.InsertAtTop(&knob)?;
     Sprung::new(swell.cast()?, h!("S"), 0.0, mover)
+}
+
+/// A wave behind the value and a plain line ahead of it: neosoft's, `y = (1 - e^(-x/4)) sin(4x + n)` with x counted back
+/// from the value, so it starts flat there. While it moves, n goes from π to -π each second and the wave flows away.
+///
+/// All the frames of that second are painted once, one under the other, and the compositor steps through them, which costs
+/// this program nothing.
+fn flow(
+    kit: &Kit,
+    root: &ContainerVisual,
+    whole: Rect,
+    moving: bool,
+    value: &Value,
+) -> Result<Sprung> {
+    let (mover, compositor, accent) = (&kit.mover, &kit.mover.compositor, kit.theme.accent);
+    let (width, height) = (kit.px(whole.width).ceil(), kit.px(whole.height).ceil());
+    // Its sizes are those at a font of 14.
+    let own = kit.px(kit.rem / 14.0);
+    let (unit, reach, thick) = (20.0 * own, 4.0 * own, (2.0 * own).max(1.0));
+    let inset = kit.px(DOT[0] * kit.rem) / 2.0;
+    let middle = format!("({inset:.1} + v.V * {:.1})", width - 2.0 * inset);
+
+    let tall = kit.px(thick / kit.painter.scale);
+    let groove = Rect::new(
+        0.0,
+        (whole.height - tall / kit.painter.scale) / 2.0,
+        whole.width,
+        tall / kit.painter.scale,
+    );
+    let ahead = kit.theme.bg.mix(kit.theme.text, 0.2);
+    let end = format!("{width:.1}");
+    fill(kit, root, groove, (ahead, ahead), [&middle, &end], value)?;
+
+    // The last step of the second goes one past the frames for an instant, so the first one is there once more.
+    let surface = kit
+        .painter
+        .surface(width, height * (FRAMES + 1) as f32, |canvas| {
+            for frame in 0..=FRAMES {
+                let n = std::f32::consts::PI * (1.0 - 2.0 * frame as f32 / FRAMES as f32);
+                // At rest it's the frame in the middle of the way, as neosoft stands still.
+                let top = frame as f32 * height;
+                let points: Vec<_> = (0..=width as usize)
+                    .map(|px| {
+                        let x = (width - px as f32) / unit;
+                        let grown = 1.0 - (-0.25 * x).exp();
+                        Vector2 {
+                            X: px as f32,
+                            Y: top + height / 2.0 - reach * grown * (4.0 * x + n).sin(),
+                        }
+                    })
+                    .collect();
+                canvas.stroke(&points, accent, thick)?;
+            }
+            Ok(())
+        })?;
+    let brush = compositor.CreateSurfaceBrushWithSurface(&surface)?;
+    brush.SetStretch(CompositionStretch::None)?;
+    brush.SetHorizontalAlignmentRatio(0.0)?;
+    brush.SetVerticalAlignmentRatio(0.0)?;
+    let sheet = height * FRAMES as f32;
+    brush.SetOffset(Vector2 {
+        X: 0.0,
+        Y: -sheet / 2.0,
+    })?;
+    if moving && mover.animate {
+        let steps = compositor.CreateStepEasingFunctionWithStepCount(FRAMES as i32)?;
+        let run = compositor.CreateScalarKeyFrameAnimation()?;
+        run.InsertKeyFrame(0.0, 0.0)?;
+        run.InsertKeyFrameWithEasingFunction(1.0, -sheet, &steps)?;
+        run.SetDuration(time(1.0))?;
+        run.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+        brush.StartAnimation(h!("Offset.Y"), &run)?;
+    }
+    // It ends at the value, and what's before the start of the line is cut off.
+    let window = compositor.CreateContainerVisual()?;
+    place(&window.cast()?, 0.0, 0.0, width, height)?;
+    window.SetClip(&compositor.CreateInsetClip()?)?;
+    let wave = compositor.CreateSpriteVisual()?;
+    wave.SetBrush(&brush)?;
+    place(&wave.cast()?, 0.0, 0.0, width, height)?;
+    let x = format!("{middle} - {width:.1}");
+    mover.bind(&wave.cast()?, X, &x, &[(h!("v"), &value.set.cast()?)])?;
+    window.Children()?.InsertAtTop(&wave)?;
+    root.Children()?.InsertAtTop(&window)?;
+    knob(kit, root, whole, DOT, &middle, value)
 }
 
 #[cfg(test)]
@@ -1404,7 +1510,7 @@ mod tests {
             Power,
         },
         presets::PRESETS,
-        settings::{AlbumArt, FirstDay, Item, NetworkUnits},
+        settings::{AlbumArt, FirstDay, Item, NetworkUnits, Progress},
         sound::{Device, Form, Sound},
         system, tray,
     };
@@ -1499,17 +1605,17 @@ mod tests {
                 let mut players = Players::default();
                 players.take(vec![player("a"), player("b")], None);
                 players.list[1].cover = None;
-                let style = |wave| Style {
+                let style = |progress| Style {
                     rem: 14.0,
                     art,
-                    wave,
+                    progress,
                 };
-                let wave = art == AlbumArt::Small;
-                let before = players.sheet(style(wave), Some("a"), 0);
+                let progress = Progress::ALL[turn % Progress::ALL.len()];
+                let before = players.sheet(style(progress), Some("a"), 0);
                 players.list[0].title = "Another".into();
                 players.list[0].playing = false;
                 players.send("a", 150.0, true, 0.0);
-                sheets.push((before, players.sheet(style(wave), Some("b"), 0)));
+                sheets.push((before, players.sheet(style(progress), Some("b"), 0)));
             }
             // Another month, on which today is one of the days around it.
             let mut dates = Calendar::default();

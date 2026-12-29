@@ -575,7 +575,10 @@ fn hiding_the_settings_button_is_asked_about() {
     assert_eq!(worked.click("sections.gear=false"), [""; 0]);
     let said = |worked: &Worked| {
         let spoken = worked.panel.spoken().into_iter();
-        spoken.map(|(node, ..)| node.name).collect::<Vec<_>>().join("\n")
+        spoken
+            .map(|(node, ..)| node.name)
+            .collect::<Vec<_>>()
+            .join("\n")
     };
     assert!(said(&worked).contains("right-clicking anywhere on the bar"));
     assert_eq!(worked.click("question=keep"), [""; 0]);
