@@ -2,7 +2,9 @@
 
 use crate::widgets::weather::code::{
     answers::{Whereabouts, forecast_path, Place},
+    detail,
     forecast::{Forecast, Known, Services, UNKNOWN},
+    map,
 };
 use quartz_widget::{
     Sky,
@@ -132,4 +134,34 @@ fn asks_only_what_it_has_to() {
     assert_eq!(next(), Known::default());
     assert_eq!(next().place, Some(Ok("Zurich, Switzerland".into())));
     assert!(web.asked().last().unwrap().contains("latitude=47.38&longitude=8.54&"));
+}
+
+#[test]
+fn asking_again_keeps_the_rain_until_the_new_one_is_there() {
+    let web = Web::default();
+    let body = r#"{"current":{"time":"2026-12-30T14:00","temperature_2m":2,"weather_code":3,"is_day":1,
+        "wind_speed_10m":1,"wind_gusts_10m":2,"wind_direction_10m":3},"hourly":{"time":[]},"daily":{"time":[]}}"#;
+    web.answer("/v1/forecast", 200, body);
+    let services = Services {
+        forecast: "test:".into(),
+        search: "test:".into(),
+        address: "test:".into(),
+        tiles: "test:".into(),
+    };
+    let place = Place {
+        name: String::new(),
+        latitude: 1.0,
+        longitude: 2.0,
+    };
+    let hour = r#"{"hourly":{"time":["2026-12-30T14:00","","","","","","","",""],
+        "precipitation":[1,1,1,1,1,1,1,1,1]}}"#;
+    let hour = hour.replace(r#""""#, r#""2026-12-30T15:00""#);
+    let rain = format!("[{}]", vec![hour; (map::COLUMNS * map::ROWS) as usize].join(","));
+    let mut old = detail::read(body).unwrap();
+    old.film = map::read_rain(&rain);
+    assert!(old.film.is_some());
+    let films = Mutex::new(Vec::new());
+    detail::ask(&web, &services, &place, Some(old.clone()), |said| films.lock().unwrap().push(said.unwrap().film));
+    // The new rain can't be read here, so the second time there's none.
+    assert_eq!(films.into_inner().unwrap(), [old.film, None]);
 }

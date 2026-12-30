@@ -80,7 +80,7 @@ impl Weather {
         }
         self.asking = Some(place.clone());
         // The map stays, as long as it's of the same place.
-        let tiles = self.detail().and_then(|one| one.2.as_ref().ok()).map(|detail| detail.tiles.clone());
+        let known = self.detail().and_then(|one| one.2.as_ref().ok()).cloned();
         let (host, net) = (self.host.clone(), self.host.net());
         thread::spawn(move || {
             let report = |result: Result<Detail, String>| {
@@ -89,7 +89,7 @@ impl Weather {
                 }
                 host.post(Fetched(place.clone(), result));
             };
-            detail::ask(&*net, &Services::new(), &place, tiles.unwrap_or_default(), report);
+            detail::ask(&*net, &Services::new(), &place, known, report);
             host.post(Asked(place));
         });
     }

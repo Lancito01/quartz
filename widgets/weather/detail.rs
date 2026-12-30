@@ -135,12 +135,13 @@ fn get(net: &dyn Net, url: String) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Asks for all of it, and hands it over once without the map and once with it.
+/// Asks for all of it, and hands it over as soon as the forecast is there, with the map that was `known` of the same
+/// place, and again with the map as it is now.
 pub fn ask(
     net: &dyn Net,
     services: &Services,
     place: &Place,
-    mut known: Vec<Tile>,
+    known: Option<Detail>,
     report: impl Fn(Result<Detail, String>),
 ) {
     let answer = get(net, format!("{}{}", services.forecast, path(place)))
@@ -149,16 +150,15 @@ pub fn ask(
         Ok(detail) => detail,
         Err(why) => return report(Err(why)),
     };
-    detail.tiles.clone_from(&known);
+    // Without the old rain the map would lose its clouds and its line until the new one is there.
+    (detail.tiles, detail.film) = known.map(|one| (one.tiles, one.film)).unwrap_or_default();
     report(Ok(detail.clone()));
     // The ground doesn't change, so it's asked for once.
-    if known.is_empty() {
-        let squares = map::squares(place);
-        known = squares
+    if detail.tiles.is_empty() {
+        detail.tiles = map::squares(place)
             .into_iter()
             .filter_map(|(at, path)| Some(Tile { at, png: get(net, format!("{}{path}", services.tiles)).ok()? }))
             .collect();
-        detail.tiles = known;
     }
     let rain = get(net, format!("{}{}", services.forecast, map::rain_path(place)));
     detail.film = rain.ok().and_then(|body| map::read_rain(&String::from_utf8_lossy(&body)));
