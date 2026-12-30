@@ -83,6 +83,8 @@ pub struct Map {
     pill: Round,
     pill_held: bool,
     bead: Round,
+    /// How far in the circles are from the places of the parts.
+    inset: f32,
     /// Whether that's in the hand, with the group that the picked part is on.
     bead_held: bool,
     parts: Vec<Part>,
@@ -159,6 +161,8 @@ impl Map {
             .map(|(rect, items)| group(build, &ground, *rect, items))
             .collect::<Result<_>>()?;
         let places = places.parts;
+        let inset = quartz_core::panel::inset(&places);
+        let side = PART - 2.0 * inset;
         let order = order.concat();
         let at = order.iter().position(|item| *item == picked);
         let joined = settings.joined();
@@ -170,10 +174,11 @@ impl Map {
             pill_shade(build),
             if pill.is_some() { 1.0 } else { 0.0 },
         )?;
-        // The workspaces and the clock are always there.
+        // Some are always there.
+        let first = places[at.unwrap_or(0)];
         let bead = build.round(
             &root,
-            places[at.unwrap_or(0)],
+            Rect::new(first.x + inset, first.y + inset, side, side),
             99.0,
             theme.bg.mix(build.tone, 0.3),
             if at.is_some() { 1.0 } else { 0.0 },
@@ -189,10 +194,10 @@ impl Map {
                 Z: 0.0,
             })?;
             part.SetOpacity(if at.is_some() { 1.0 } else { 0.0 })?;
-            let whole = Rect::new(0.0, 0.0, PART, PART);
+            let whole = Rect::new(inset, inset, side, side);
             let plate = build.round(&part, whole, 99.0, theme.bg.mix(theme.text, 0.14), 0.0)?;
-            let inset = (PART - 17.0) / 2.0;
-            let icon = |rgb| build.icon(&part, item_icon(item), (inset, inset), 17.0, rgb);
+            let middle = (PART - 17.0) / 2.0;
+            let icon = |rgb| build.icon(&part, item_icon(item), (middle, middle), 17.0, rgb);
             let icons = [
                 (icon(theme.bg.mix(theme.text, 0.66))?, 1.0),
                 (icon(build.tone)?, 1.0),
@@ -225,6 +230,7 @@ impl Map {
             pill,
             pill_held: false,
             bead,
+            inset,
             bead_held: false,
             parts,
         };
@@ -366,7 +372,8 @@ impl Map {
             if on {
                 if let Some((_, place, false)) = spot {
                     let now = !self.bead.is_seen();
-                    self.bead.slide(build.px(place.x), now, mover)?;
+                    self.bead
+                        .slide(build.px(place.x + self.inset), now, mover)?;
                 }
                 let there = spot.is_some() && !taken;
                 let shade = build.theme.bg.mix(build.tone, 0.3);
@@ -519,7 +526,8 @@ impl Map {
                     lift(part, place.x + by, place.y)?;
                     if part.item == look.picked {
                         self.bead_held = true;
-                        self.bead.slide(build.px(place.x + by), true, mover)?;
+                        self.bead
+                            .slide(build.px(place.x + by + self.inset), true, mover)?;
                     }
                 }
                 if self.bead_held {

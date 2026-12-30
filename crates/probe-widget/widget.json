@@ -1,0 +1,9 @@
+{
+  "abi": 1,
+  "title": "Probe",
+  "icon": [["box", 5, 5, 19, 19, 4]],
+  "options": {
+    "title": "Probe",
+    "rows": [{ "text": "do", "label": "Do", "note": "panic, fault, hang, keep or fetch with an address", "hint": "panic" }]
+  }
+}

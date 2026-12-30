@@ -1,17 +1,20 @@
+// Sections are named like the variants they were, also in patterns.
+#![allow(non_upper_case_globals)]
 #![windows_subsystem = "windows"]
 
 mod access;
 mod bar;
 mod bar_map;
 mod beside;
-mod capture;
 mod clipboard;
 mod dialog;
 mod feeler;
+mod figures;
 mod files;
 mod flyout;
 mod front;
 mod guard;
+mod host;
 mod keys;
 mod logo;
 mod material;
@@ -21,18 +24,21 @@ mod pace;
 mod panel;
 mod parts;
 mod pill;
-mod player;
 mod power;
 mod screens;
 mod shell;
+mod signs;
 mod strip;
+mod template;
 mod tilemap;
 mod tip;
+mod track;
 mod typing;
 mod view;
 
 use files::Files;
 use quartz_core::settings::Settings;
+use quartz_widget::Ran;
 use serde_json::{Value, json};
 use std::io::Write;
 
@@ -44,12 +50,16 @@ quartz status               say what it's doing
 quartz hide|show            take the bar away for now, and bring it back
 quartz click-through on|off|toggle
                             let every click through to what's behind the bar
-quartz timer <time> [name]    like: window timer 5m Tea, or 1:30, or 90s
 quartz skin glass|solid
 quartz backdrop live|wallpaper|solid
 quartz theme <name>
-quartz set <setting> <value>   like: window set media.barArt center
-quartz statusline           what Claude Code runs once it's connected in the settings";
+quartz set <setting> <value>   like: quartz set media.barArt center
+quartz widget new <name>     start a widget of your own, in a folder of that name";
+
+/// With what's for widgets.
+fn help() -> String {
+    [&[HELP], quartz_widgets::HELP].concat().join("\n")
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -64,13 +74,27 @@ fn main() {
         }
         return;
     }
-    // Claude Code waits for it, and reads what it says.
-    if args == ["statusline"] {
-        let kept = Files::open().limits();
-        std::process::exit(quartz_platform::claude_code::run(&kept));
+    // A sandboxed process of our own, which talks through its pipes.
+    if args == ["widget-host"] {
+        host::run();
+        return;
+    }
+    // What's for a widget. Whoever waits for it may read what it says, so there's no console yet.
+    let ran = args.split_first().and_then(|(word, rest)| {
+        let (name, run) = quartz_widgets::command(word)?;
+        let typed = rest.join(" ");
+        Some((name, run(&Files::open().home.join(name), &typed), typed))
+    });
+    if let Some((_, Ran::Ended(code), _)) = ran {
+        std::process::exit(code);
     }
     shell::attach_console();
     let answer = match args[..] {
+        _ if let Some((name, ran, typed)) = ran => match ran {
+            Ran::Told(said) => shell::command(name, &typed).map(|()| said),
+            Ran::Wrong(why) => Err(why),
+            Ran::Ended(_) => return,
+        },
         ["quit"] => shell::quit(),
         ["settings"] => shell::open_settings(),
         ["status"] => shell::status(),
@@ -85,8 +109,8 @@ fn main() {
         ["set", path, value] => set(path, value),
         // The old version, while it's changed for a new one.
         ["guard", pid, version] => guard::run(pid, version),
-        ["timer", ..] => shell::home::timer(&args[1..].join(" ")),
-        _ => Err(HELP.into()),
+        ["widget", "new", name] => template::new(name),
+        _ => Err(help()),
     };
     match answer {
         // Nobody has to be listening.
@@ -109,7 +133,7 @@ fn click_through(how: &str) -> Result<String, String> {
                 .bar
                 .click_through
         }
-        _ => return Err(HELP.into()),
+        _ => return Err(help()),
     };
     set("bar.clickThrough", if on { "true" } else { "false" })
 }

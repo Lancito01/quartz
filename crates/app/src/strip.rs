@@ -8,7 +8,7 @@ use crate::{
     shell::{INPUT, SHOW, cut_to},
 };
 use quartz_core::{
-    arrangement::MOST_GROUPS,
+    arrangement::most_groups,
     colors,
     layout::{Hit, Span},
     settings::{Item, Settings},
@@ -41,7 +41,7 @@ pub struct Strip {
     pub pointer: Option<i32>,
     pub feeler: Option<Feeler>,
     /// How light it is behind each island, as last heard.
-    pub lightness: [Option<f32>; MOST_GROUPS],
+    pub lightness: Vec<Option<f32>>,
     /// When the bar was last built, to know whether it's behind the settings.
     pub built: Instant,
 }
@@ -93,7 +93,7 @@ impl Strip {
             clickable: false,
             pointer: None,
             feeler: None,
-            lightness: [None; MOST_GROUPS],
+            lightness: vec![None; most_groups()],
             built: Instant::now(),
         })
     }
@@ -149,10 +149,12 @@ impl Strip {
     }
 
     pub fn hit(&self, x: i32) -> Option<Hit> {
-        self.bar.places().hit(x as f32, self.here.on_media())
+        self.bar
+            .places()
+            .hit(x as f32, self.bar.track_under(&self.here))
     }
 
-    pub fn report(&self) -> Value {
+    pub fn report(&self, state: &State) -> Value {
         let window = self.bar.window();
         let rect = |r: &RECT| {
             json!([
@@ -164,11 +166,35 @@ impl Strip {
         };
         let places = self.bar.places();
         // On the screen, from the left.
-        let start = places.item(Item::Workspaces).and_then(|placed| {
+        let start = |item: Item| {
+            let placed = places.item(item)?;
             let island = places.islands[placed.island]?;
             Some(window.left as f32 + island.x + placed.span.x)
-        });
-        let at = |span: Span| [span.x + start.unwrap_or_default(), span.width];
+        };
+        // Of the first with tabs.
+        let row = places
+            .tabs
+            .first()
+            .and_then(|(item, row)| Some((self.here.tabs(state, *item)?, row, start(*item)?)));
+        let mut beside = json!({"layout": null, "words": [], "windows": [], "more": null});
+        if let Some((tabs, row, start)) = &row {
+            let at = |span: Span| json!([span.x + start, span.width]);
+            let all = |spans: &[Span]| spans.iter().map(|span| at(*span)).collect::<Vec<_>>();
+            beside["layout"] = row.map.map(at).into();
+            for (index, (note, span)) in tabs.notes.iter().zip(&row.notes).enumerate() {
+                let Some(span) = *span else { continue };
+                match (row.words.contains(&index), beside["words"].as_array_mut()) {
+                    (true, Some(words)) => words.push(at(span)),
+                    _ => beside[&note.key] = at(span),
+                }
+            }
+            beside["windows"] = all(&row.windows).into();
+            beside["more"] = row.more.map(at).into();
+        }
+        let tabs = row.iter().flat_map(|(tabs, ..)| &tabs.tabs);
+        let tabs: Vec<_> = tabs
+            .map(|tab| json!({"name": tab.label, "shown": tab.current}))
+            .collect();
         let groups = places.islands.len();
         let themes: Vec<_> = (0..groups)
             .map(|group| self.bar.theme(group).name)
@@ -176,7 +202,7 @@ impl Strip {
         let spots = self.bar.spots();
         let theme = self.bar.theme(0);
         let drawn = [theme.text, theme.bg, theme.accent].map(colors::hex);
-        json!({
+        let mut report = json!({
             "monitor": self.screen.name,
             "main": self.here.main,
             "scale": self.screen.scale,
@@ -198,30 +224,32 @@ impl Strip {
             "faded": self.bar.faded(),
             "themes": themes,
             "lightness": self.lightness[..groups],
-            "beside": {
-                "layout": places.beside.layout.map(at),
-                "through": places.beside.through.map(at),
-                "paused": places.beside.paused.map(at),
-                "modes": places.beside.modes.iter().map(|span| at(*span)).collect::<Vec<_>>(),
-                "windows": places.beside.windows.iter().map(|span| at(*span)).collect::<Vec<_>>(),
-                "more": places.beside.more.map(at),
-            },
-            "tray": self.bar.tray_drawn(),
+            // A sign is under its own name there.
+            "beside": beside,
             "map": self.bar.mapped(),
-            "capture": self.bar.capture(),
-            // Without its title, which is its owner's.
-            "pill": self.bar.pill().map(|look| json!({
-                "left": look.pill.left, "share": look.pill.share, "paused": look.pill.paused, "lit": look.pill.lit,
-            })),
-            "date": places.clock.date,
-            "controls": places.media.as_ref().map(|media| {
-                media.parts(self.here.on_media()).controls.map(|control| control.map(|span| [span.x, span.width]))
+            "lines": places.lines.iter().map(|(item, line)| {
+                let (signs, runs) = self.bar.beside_line(*item);
+                // Without its title, which is its owner's.
+                let pill = runs.map(|look| json!({
+                    "left": look.pill.left, "share": look.pill.share, "paused": look.pill.paused, "lit": look.pill.lit,
+                }));
+                (item.name().to_owned(), json!({"long": line.long, "signs": signs, "pill": pill}))
+            }).collect::<serde_json::Map<_, _>>(),
+            "controls": places.tracks.first().map(|(item, track)| {
+                track.parts(self.bar.track_under(&self.here) == Some(*item)).controls.map(|control| control.map(|span| [span.x, span.width]))
             }),
-            "workspaces": self.here.workspaces.iter().map(|w| json!({"name": w.name, "shown": w.is_displayed})).collect::<Vec<_>>(),
+            "tabs": tabs,
             "items": places.items.iter().map(|placed| json!({
                 "item": placed.item, "island": placed.island, "x": placed.span.x, "width": placed.span.width,
             })).collect::<Vec<_>>(),
-        })
+        });
+        // What's drawn of each widget's pictures, under its name, also while there's nothing.
+        for item in Item::all() {
+            if item.widget().is_some_and(|spec| spec.icons) {
+                report[item.name()] = json!(self.bar.icons_drawn(*item));
+            }
+        }
+        report
     }
 }
 

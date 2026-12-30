@@ -97,7 +97,41 @@ fn logo(all: &mut Vec<u8>, id: u16, first: u16, from: &Path) -> u16 {
     first + count
 }
 
+/// What Quartz's own windows, drawing and sound come from is only loaded once used: the same program also hosts widgets
+/// that aren't Quartz's, in a process where none of these can load.
+const LATER: [&str; 22] = [
+    "user32",
+    "gdi32",
+    "ole32",
+    "oleaut32",
+    "combase",
+    "api-ms-win-core-winrt-l1-1-0",
+    "api-ms-win-shcore-scaling-l1-1-1",
+    "shell32",
+    "shlwapi",
+    "setupapi",
+    "powrprof",
+    "mmdevapi",
+    "d3d11",
+    "d2d1",
+    "dwrite",
+    "coremessaging",
+    "dwmapi",
+    "imm32",
+    "winmm",
+    "winhttp",
+    "version",
+    "propsys",
+];
+
 fn main() {
+    screen_tests();
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    // The tests of the program use less of it, and so not all of these.
+    println!("cargo:rustc-link-arg-bins=/IGNORE:4199");
+    for dll in LATER {
+        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}.dll");
+    }
     let (from, themes) = ("../../assets/logo.ico", "../../assets/logos");
     println!("cargo:rerun-if-changed={from}");
     println!("cargo:rerun-if-changed={themes}");
@@ -123,4 +157,41 @@ fn main() {
     let to = Path::new(&env::var("OUT_DIR").unwrap()).join("logo.res");
     fs::write(&to, all).unwrap();
     println!("cargo:rustc-link-arg-bins={}", to.display());
+}
+
+/// Lists the on-screen tests of the widgets for `tests/widgets.rs`.
+fn screen_tests() {
+    let home = env::var("CARGO_MANIFEST_DIR").expect("cargo sets it");
+    let all = Path::new(&home).join("../../widgets");
+    println!("cargo:rerun-if-changed={}", all.display());
+    let entries = |path: &Path| {
+        let mut all: Vec<_> = fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .collect();
+        all.sort();
+        all
+    };
+    let mut text = String::from("mod widgets {\n");
+    for widget in entries(&all) {
+        let screen = widget.join("tests/screen");
+        println!("cargo:rerun-if-changed={}", screen.display());
+        let Some(name) = widget.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        text += &format!("mod {} {{\n", name.replace('-', "_"));
+        for file in entries(&screen) {
+            if file.extension().is_some_and(|extension| extension == "rs")
+                && let Some(stem) = file.file_stem().and_then(|stem| stem.to_str())
+            {
+                let path = file.display().to_string().replace('\\', "/");
+                text += &format!("#[path = {path:?}] mod {stem};\n");
+            }
+        }
+        text += "}\n";
+    }
+    text += "}\n";
+    let out = Path::new(&env::var("OUT_DIR").expect("cargo sets it")).join("screen.rs");
+    fs::write(out, text).expect("the output folder can be written");
 }

@@ -1,16 +1,8 @@
-//! Beside the clock while a timer or a focus round runs, or an event is near: what that is, how long still and how far.
+//! Beside the words of a widget while something of it runs or is near: what that is, how long still and how far.
 
-use crate::view::{Kit, Leaving, arrive, place};
-use quartz_core::{
-    color::Rgb,
-    flyout::over,
-    home::{Key, Phase, Pill},
-};
-use quartz_gfx::{
-    color,
-    paint::{Icon, Painter},
-    shapes::Round,
-};
+use crate::view::{Kit, Leaving, arrive, place, symbol};
+use quartz_core::{color::Rgb, flyout::over, line::Pill};
+use quartz_gfx::{color, paint::Painter, shapes::Round};
 use windows::UI::Composition::{ContainerVisual, SpriteVisual};
 use windows_core::{Interface, Result};
 
@@ -26,23 +18,9 @@ const LINE: f32 = 0.17;
 #[derive(Clone, Debug, PartialEq)]
 pub struct PillLook {
     pub pill: Pill,
-    /// What part of the focus it is, for its icon.
-    pub phase: Option<Phase>,
     /// Whether a cover is behind it.
     pub covered: bool,
     pub hovered: bool,
-}
-
-impl PillLook {
-    fn icon(&self) -> Icon {
-        match (self.pill.key, self.phase) {
-            _ if self.pill.paused => Icon::Pause,
-            (Key::Timer(_), _) => Icon::Timer,
-            (Key::Event(_), _) => Icon::Clock,
-            (_, Some(Phase::Break | Phase::LongBreak)) => Icon::Cup,
-            _ => Icon::Target,
-        }
-    }
 }
 
 /// As much of a text as there's room for, in screen pixels.
@@ -107,12 +85,12 @@ struct Shown {
     ink: Rgb,
 }
 
-pub struct AtHome {
+pub struct Runs {
     into: ContainerVisual,
     shown: Option<Shown>,
 }
 
-impl AtHome {
+impl Runs {
     pub fn new(into: &ContainerVisual) -> Self {
         Self {
             into: into.clone(),
@@ -198,7 +176,7 @@ impl Shown {
         let middle = kit.height / 2.0 - up;
         let icon = kit.mover.compositor.CreateSpriteVisual()?;
         let side = (ICON * rem).round();
-        let sign = look.icon();
+        let sign = symbol(pill.symbol);
         let rgb = if pill.lit || pill.paused {
             ink
         } else {
@@ -260,7 +238,8 @@ impl Shown {
             let pill = &look.pill;
             let there = pill.left.is_some();
             (
-                pill.key,
+                pill.key.clone(),
+                pill.symbol,
                 pill.title.clone(),
                 there,
                 pill.widest.clone(),
@@ -268,9 +247,7 @@ impl Shown {
                 pill.lit,
             )
         };
-        still(&self.look) == still(look)
-            && self.look.covered == look.covered
-            && self.look.icon() == look.icon()
+        still(&self.look) == still(look) && self.look.covered == look.covered
     }
 
     fn go(&mut self, kit: &Kit, look: PillLook) -> Result<()> {
@@ -330,66 +307,68 @@ fn brush(
 mod tests {
     use super::*;
     use crate::view::tests::with_kits;
-    use quartz_core::{
-        home::{
-            Home, Now, State,
-            time::{MINUTE, SECOND},
-        },
-        presets::PRESETS,
-    };
+    use quartz_core::{presets::PRESETS, widget::Symbol};
 
     #[test]
     fn it_goes_through_all_it_can_be() {
         with_kits(PRESETS.len(), |kit, root, leaving| {
-            let mut view = AtHome::new(root);
+            let mut view = Runs::new(root);
             view.update(kit, None, leaving).unwrap();
             assert!(view.drawn().is_none());
-            let mut state = State::default();
-            state.start(10 * MINUTE, &"A name that is much too long ".repeat(3), 0);
-            let look = |state: &State, now, hovered| {
-                let pill = state.pill(now, None).unwrap();
+            // Ten minutes, of which so many seconds are over.
+            let runs = |second: u32| Pill {
+                key: "timer".into(),
+                symbol: Symbol::Timer,
+                title: "A name that is much too long ".repeat(3),
+                left: Some(format!(
+                    "{}:{:02}",
+                    (600 - second) / 60,
+                    (600 - second) % 60
+                )),
+                widest: "00:00".into(),
+                share: second as f32 / 600.0,
+                paused: false,
+                lit: false,
+            };
+            let look = |pill, hovered| {
                 Some(PillLook {
                     pill,
-                    phase: state.focus.map(|focus| focus.phase),
                     covered: false,
                     hovered,
                 })
             };
             let size = kit.rem / kit.painter.scale;
-            let wide = |state: &State, now| {
-                width(&kit.painter, size, &state.pill(now, None).unwrap()).unwrap()
-            };
-            let first = wide(&state, 0);
+            let wide = |second| width(&kit.painter, size, &runs(second)).unwrap();
+            let first = wide(0);
             assert!(first < 18.0 * size, "{first}");
             for second in [0, 1, 200, 550, 599] {
-                view.update(kit, look(&state, second * SECOND, second == 1), leaving)
+                view.update(kit, look(runs(second), second == 1), leaving)
                     .unwrap();
                 // It doesn't jump with the digits.
-                assert_eq!(wide(&state, second * SECOND), first);
+                assert_eq!(wide(second), first);
             }
             let same = view.shown.as_ref().unwrap().root.clone();
-            view.update(kit, look(&state, 598 * SECOND, false), leaving)
-                .unwrap();
+            view.update(kit, look(runs(598), false), leaving).unwrap();
             assert_eq!(view.shown.as_ref().unwrap().root, same);
-            state.pause(state.timers[0].id, 0);
-            view.update(kit, look(&state, 0, false), leaving).unwrap();
-            assert!(view.shown.as_ref().unwrap().root != same);
-            let now = Now {
-                at: 11 * MINUTE,
-                ..Now::default()
+            let paused = Pill {
+                paused: true,
+                symbol: Symbol::Pause,
+                ..runs(598)
             };
-            state.focus(now, &Home::default());
-            view.update(kit, look(&state, now.at, false), leaving)
-                .unwrap();
-            state.look(
-                Now {
-                    at: 99 * MINUTE,
-                    ..now
-                },
-                &Home::default(),
-            );
-            view.update(kit, look(&state, 99 * MINUTE, true), leaving)
-                .unwrap();
+            view.update(kit, look(paused, false), leaving).unwrap();
+            assert!(view.shown.as_ref().unwrap().root != same);
+            for symbol in [Symbol::Clock, Symbol::Cup, Symbol::Target] {
+                view.update(kit, look(Pill { symbol, ..runs(1) }, false), leaving)
+                    .unwrap();
+            }
+            let over = Pill {
+                left: None,
+                widest: String::new(),
+                share: 1.0,
+                lit: true,
+                ..runs(600)
+            };
+            view.update(kit, look(over, true), leaving).unwrap();
             assert!(view.drawn().unwrap().pill.lit);
             view.update(kit, None, leaving).unwrap();
             assert!(view.drawn().is_none());

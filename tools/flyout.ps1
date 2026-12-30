@@ -22,8 +22,13 @@ try {
     $bar = Start-Process $Exe -PassThru
     $ask = { & $Exe status 2>$null | Out-String | ConvertFrom-Json -ErrorAction SilentlyContinue }
     Start-Sleep -Milliseconds 1500
-    $status = & $ask
-    $item = $status.items | Where-Object item -eq $Section
+    # One that has to ask for something first comes late.
+    foreach ($try in 1..40) {
+        $status = & $ask
+        $item = $status.items | Where-Object item -eq $Section
+        if ($item) { break }
+        Start-Sleep -Milliseconds 250
+    }
     $island = $status.islands[$item.island - 3 + $status.islands.Count]
     $x = [int]($island[0] + $item.x + $item.width / 2 - $status.window[0])
     if ($Section -eq 'media') { $x = [int]($island[0] + $item.x + $item.width - 30 - $status.window[0]) }

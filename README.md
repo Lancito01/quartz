@@ -23,6 +23,10 @@ Quartz is written from scratch in Rust and drawn by Windows' own compositor, wit
 
 ## Screenshots
 
+| Weather: now, the hours and days ahead, and the rain on its way over a map |
+| --- |
+| <img src="docs/weather.png" alt="The weather panel for London, with a forecast and a rain map with a timeline"> |
+
 | Clock panel | Sound | Processor |
 | --- | --- | --- |
 | <img src="docs/home.png" alt="Calendar, to-do, player, timers and focus"> | <img src="docs/volume.png" alt="Outputs and inputs with their levels"> | <img src="docs/system.png" alt="Processor graph, busiest programs and PC details"> |
@@ -33,7 +37,8 @@ Quartz is written from scratch in Rust and drawn by Windows' own compositor, wit
 
 ## What it does
 
-- **Sections you arrange yourself:** clock, music, volume, network, processor, memory, disk, battery, weather, keyboard layout, tray, AI limits, power and workspaces, in as many groups as you like, on every monitor.
+- **Sections you arrange yourself:** clock, music, volume, network, processor, memory, disk, battery, weather, keyboard layout, tray, AI limits, power, Philips Hue lights and workspaces, in as many groups as you like, on every monitor.
+- **Widgets of your own:** drop in a DLL and it looks and moves like the rest of the bar. [How to make one](#make-a-widget).
 - **Panels:** a click opens more: calendar, to-do, timers and focus; every player with something to play; sound devices and their levels; network, system and power.
 - **Music:** cover art behind the title, a live equalizer that listens only to the app that's playing, and a clock and music section that can join into one.
 - **Looks:** solid or glass, 15 colour palettes or your own, rounded, attached or floating shapes. Most palettes have a dark and a light side, some with several variants (Catppuccin Mocha, Macchiato, Frappé and Latte). With adaptive theming, each group turns light or dark by what's behind it.
@@ -76,9 +81,76 @@ quartz theme catppuccin-mocha
 quartz set bar.direction bottom
 ```
 
+## Make a widget
+
+Quartz is modular: every section, from the clock to Hue lights, lives in a folder of its own under [`widgets`](widgets), and yours can be one more without changing any of Quartz's code. A widget never draws. It says *what* to show (a ring, a label, a panel of rows, sliders and buttons), and Quartz draws it in your theme.
+
+With [Rust](https://rustup.rs) and the Visual Studio C++ build tools, start from a widget that works:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Quartz\quartz.exe" widget new water
+```
+
+Then make it yours. This `src\lib.rs` counts glasses of water: the wheel or a middle click over it adds them.
+
+```rust
+use quartz_widget::{Done, Face, Host, Input, Widget, flyout::Sheet, lay::Column};
+
+struct Water {
+    host: Host,
+    glasses: u8,
+}
+
+fn make(host: Host) -> Water {
+    // What was kept the last time.
+    let glasses = host.kept().and_then(|text| text.parse().ok()).unwrap_or(0);
+    Water { host, glasses }
+}
+
+impl Widget for Water {
+    // It has nothing to run while nobody sees it.
+    fn wanted(&mut self, _on_bar: bool, _open: bool) {}
+
+    fn face(&self) -> Option<Face> {
+        let percent = self.glasses.min(8) * 100 / 8;
+        Some(Face::Ring { color: None, percent, number: self.glasses })
+    }
+
+    fn sheet(&self, rem: f32) -> Sheet {
+        let mut column = Column::new(rem);
+        column.heading(&format!("{} of 8 glasses", self.glasses));
+        column.end()
+    }
+
+    fn input(&mut self, input: Input) -> Done {
+        match input {
+            Input::Middle => self.glasses = self.glasses.saturating_add(1),
+            Input::Wheel(steps) => self.glasses = self.glasses.saturating_add_signed(steps as i8),
+            _ => return Done::Nothing,
+        }
+        let _ = self.host.keep(&self.glasses.to_string());
+        Done::Nothing
+    }
+}
+
+quartz_widget::export!(make);
+```
+
+Build it and drop it in:
+
+```powershell
+cd water; cargo build --release
+```
+
+```powershell
+copy target\release\water.dll $HOME\.quartz\widgets\
+```
+
+Quartz asks you to allow it, under the warning sign on the bar; after that drag it onto the bar in Settings > Sections. Widgets you add run in a sandboxed process of their own: no files, no other programs, and the network only if their `widget.json` asks and you allow it. [The full guide](docs/widgets.md) has the settings, panels, network and limits.
+
 ## Privacy
 
-Quartz has no telemetry. Once a day it asks GitHub whether there's a newer version, which you can turn off with **Look for updates** on the Config page of the settings. Otherwise it only goes online for what you turn on: weather ([Open-Meteo](https://open-meteo.com), and geojs.io if you let it find your place by IP address), calendars you add by address, and your own address for AI limits. That section otherwise reads only files that Claude and Codex already keep on your PC.
+Quartz has no telemetry. Once a day it asks GitHub whether there's a newer version, which you can turn off with **Look for updates** on the Config page of the settings. Otherwise it only goes online for what you turn on: weather ([Open-Meteo](https://open-meteo.com), map squares from [OpenStreetMap](https://www.openstreetmap.org/copyright) while its panel is open, and geojs.io if you let it find your place by IP address), calendars you add by address, your Hue bridge on your own network, your own address for AI limits, and what a widget you allowed asks for. That section also reads files that Claude and Codex keep on your PC, and, while **Ask for live numbers** is on, starts Claude Code and Codex to ask them; they go online with your own sign-in, which Quartz never reads.
 
 ## Build
 
@@ -97,6 +169,8 @@ The program is then `target\release\quartz.exe`. The tests of the other crates n
 | `platform` | What Windows and GlazeWM say: media, sound, network, windows |
 | `gfx` | The compositor: glass, effects, movement and text |
 | `app` | `quartz.exe` itself |
+| `widget` | The kit widgets are written against |
+| `widgets` | Builds the folders under `widgets` into `quartz.exe` |
 
 Every merge to `main` is built, tested and published as a release by [GitHub Actions](.github/workflows/release.yml).
 

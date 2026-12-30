@@ -6,7 +6,9 @@ use serde_json::{Map, Value, json};
 use std::ops::Range;
 
 /// As many as there are sections, as there are no empty ones.
-pub const MOST_GROUPS: usize = Item::ALL.len();
+pub fn most_groups() -> usize {
+    Item::all().len()
+}
 
 /// The groups at one side of the bar, each with its sections in order.
 ///
@@ -85,15 +87,24 @@ impl Default for Arrangement {
 
 /// The groups there are at first, and what was in the three there used to be.
 fn three() -> [Vec<Item>; 3] {
-    use Item::*;
-    [
-        vec![Workspaces],
-        vec![Clock, Media],
-        vec![
-            Volume, Network, Cpu, Memory, Disk, Battery, Weather, Keyboard, Tray, Limits, Power,
-            Gear,
-        ],
-    ]
+    // What can be one piece with what's always there is beside that from the start.
+    let is_always = |item: &Item| item.widget().is_some_and(|spec| spec.always);
+    let joins = |item: &Item| {
+        let spec = item.widget().filter(|spec| spec.on_at_first);
+        let with = spec
+            .and_then(|spec| spec.joins)
+            .and_then(|joins| Item::named(joins.with));
+        with.is_some_and(|with| is_always(&with))
+    };
+    let is_first = |item: &Item| item.widget().is_some_and(|spec| spec.first);
+    let (first, others): (Vec<_>, Vec<_>) = Item::all().iter().partition(|item| is_first(item));
+    let mut second: Vec<_> = Item::all().iter().copied().filter(is_always).collect();
+    second.extend(Item::all().iter().filter(|item| joins(item)));
+    let rest = others
+        .into_iter()
+        .filter(|item| !second.contains(item))
+        .collect();
+    [first, second, rest]
 }
 
 /// The same settings in a file from when the map of the windows and the home button were sections of their own. Now they're
@@ -296,15 +307,24 @@ impl Arrangement {
                 };
                 let beside = before.and_then(|before| find(&groups, before));
                 let place = match item {
-                    Item::Power | Item::Gear => last(),
-                    Item::Limits => match find(&groups, Item::Power) {
-                        Some((group, index)) => {
-                            groups[group].insert(index, item);
-                            before = Some(item);
-                            continue;
+                    _ if item == Item::Gear || item.stays_last() => last(),
+                    // A new widget, that is: one that was always there goes beside its neighbour like any section.
+                    // Limits came after files were first written, so it's new to them too.
+                    _ if item.widget().is_some_and(|spec| {
+                        !(spec.on_at_first || spec.was_there) || spec.name == "limits"
+                    }) =>
+                    {
+                        match groups.iter().enumerate().find_map(|(at, group)| {
+                            Some((at, group.iter().position(|one| one.stays_last())?))
+                        }) {
+                            Some((group, index)) => {
+                                groups[group].insert(index, item);
+                                before = Some(item);
+                                continue;
+                            }
+                            None => last(),
                         }
-                        None => last(),
-                    },
+                    }
                     _ => beside,
                 };
                 let (group, index) = place.map_or((0, 0), |(group, index)| (group, index + 1));
@@ -478,6 +498,15 @@ fn find(groups: &[Vec<Item>], item: Item) -> Option<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
+    use crate::settings::test_items::{battery, clock, cpu, disk, media, memory, workspaces};
+    fn network() -> crate::settings::Item {
+        crate::settings::Item::named("network").expect("it's built in")
+    }
+
+    fn volume() -> crate::settings::Item {
+        crate::settings::Item::named("volume").expect("it's built in")
+    }
+
     use super::*;
     use crate::settings::Settings;
 
@@ -497,45 +526,66 @@ mod tests {
         arranged(json!({
             "left": [["workspaces"], ["clock", "media"]],
             "middle": null,
-            "right": [["volume", "network"], ["cpu", "memory", "disk", "battery", "weather", "keyboard", "tray", "limits", "power", "gear"]],
+            "right": [["volume", "network"], ["cpu", "memory", "disk", "battery", "weather", "keyboard", "tray", "limits", "hue", "power", "gear"]],
         }))
     }
 
     fn all_there(arrangement: &Arrangement) -> bool {
         let mut items = arrangement.groups().concat();
-        items.sort_by_key(|item| *item as usize);
-        items == Item::ALL
+        items.sort_by_key(|item| Item::all().iter().position(|one| one == item));
+        items == Item::all()
+    }
+
+    /// Only the sections a test is about, so that a new one fails none.
+    fn only(group: &[Item], these: &[Item]) -> Vec<Item> {
+        let known = group.iter().filter(|item| these.contains(item));
+        known.copied().collect()
     }
 
     #[test]
     fn every_section_is_arranged_once() {
-        use Item::*;
+        use crate::settings::items::*;
         let given =
             json!({"left": [["cpu", "clock", "cpu"]], "middle": [["clock"]], "right": null});
         let groups = arranged(given).groups();
         // Beside what they're next to at first.
-        assert_eq!(groups[0][..3], [Workspaces, Cpu, Memory]);
-        assert_eq!(groups[0].len(), Item::ALL.len());
+        assert_eq!(groups[0][..3], [workspaces(), cpu(), memory()]);
+        assert_eq!(groups[0].len(), Item::all().len());
         // The second clock left nothing in the other group, which goes then.
         assert_eq!(groups.len(), 1);
         let given = json!({"left": [[], ["media"]], "middle": null, "right": [["disk"]]});
         let some = arranged(given);
         assert!(all_there(&some));
-        assert_eq!(some.groups()[0], [Workspaces, Clock]);
-        assert_eq!(some.groups()[1], [Media, Volume, Network, Cpu, Memory]);
-        assert_eq!(
-            some.groups()[2],
-            [Disk, Battery, Weather, Keyboard, Tray, Limits, Power, Gear]
-        );
+        assert_eq!(some.groups()[0], [workspaces(), clock()]);
+        let second = [media(), volume(), network(), cpu(), memory()];
+        assert_eq!(only(&some.groups()[1], &second), second);
+        let weather = Item::named("weather").unwrap();
+        let keyboard = Item::named("keyboard").unwrap();
+        let power = Item::named("power").unwrap();
+        let limits = Item::named("limits").unwrap();
+        let tray = Item::named("tray").unwrap();
+        let third = [
+            disk(),
+            battery(),
+            weather,
+            keyboard,
+            tray,
+            limits,
+            power,
+            Gear,
+        ];
+        assert_eq!(only(&some.groups()[2], &third), third);
         // Of a file from before there was a power button, nothing moves for it, nor for the limits, the tray or home.
         let given = json!({"left": [["keyboard", "disk"]], "middle": [["workspaces", "clock", "media", "volume", "network"]], "right": [["cpu", "memory", "battery", "weather"], []]});
         let old = arranged(given).groups();
-        assert_eq!(old[0], [Keyboard, Tray, Disk]);
-        assert_eq!(old[2], [Cpu, Memory, Battery, Weather, Limits, Power, Gear]);
+        let first = [keyboard, tray, disk()];
+        assert_eq!(only(&old[0], &first), first);
+        let last = [cpu(), memory(), battery(), weather, limits, power, Gear];
+        assert_eq!(only(&old[2], &last), last);
         assert_eq!(old.len(), 3);
         let given = json!({"left": [["power", "keyboard"]], "middle": null, "right": [["clock"]]});
         let there = arranged(given).groups();
-        assert!(there[0].windows(2).any(|pair| pair == [Limits, Power]));
+        assert_eq!(only(&there[0], &[limits, power]), [limits, power]);
     }
 
     #[test]
@@ -560,11 +610,58 @@ mod tests {
             assert_eq!(arranged(json!(arrangement)), arrangement);
         }
         assert_eq!(json!(two_and_two())["middle"], Value::Null);
-        for wrong in [json!("cpu"), json!([["cpu"], "disk"]), json!([["what"]])] {
+        for wrong in [json!("cpu"), json!([["cpu"], "disk"]), json!([["What?"]])] {
             let (arrangement, ignored) =
                 read(json!({"arrangement": {"left": wrong, "right": null}}));
             assert_eq!((arrangement, ignored.len()), (Arrangement::default(), 1));
         }
+    }
+
+    /// A widget that was taken away, or whose folder is gone: everything about it stays for when it's back.
+    #[test]
+    fn what_is_gone_keeps_its_place_and_the_rest_stays() {
+        let given = json!({
+            "arrangement": {"left": [["workspaces", "cpu", "nowhere-one"]], "middle": [["clock"]], "right": [["nowhere-two"], ["disk"]]},
+            "bar": {"pinToCenter": "nowhere-one", "primaryMonitorOnly": ["nowhere-one", "cpu"]},
+            "sections": {"nowhere-one": false, "cpu": false},
+            "widgets": {"nowhere-one": {"a": 1}},
+            "nowhere-two": {"b": 2},
+        });
+        let (settings, ignored) = Settings::read(&given.to_string());
+        assert_eq!(ignored, Vec::<String>::new());
+        let gone = Item::remembered("nowhere-one").unwrap();
+        assert!(gone.is_gone() && settings.is_hidden(gone));
+        assert!(!settings.in_the_box().contains(&gone) && !Item::all().contains(&gone));
+        assert_eq!(settings.arrangement.counts(), [1, 1, 2]);
+        let these = [workspaces(), cpu(), gone];
+        assert_eq!(only(&settings.arrangement.groups()[0], &these), these);
+        assert_eq!(settings.bar.primary_monitor_only, [gone, cpu()]);
+        assert!(!settings.sections.of_widget("cpu"));
+        // A move on the map writes it all again, with what's gone where it was.
+        let moved = settings.arrangement.moved(clock(), 0, 0);
+        let text = Settings::edit(&given.to_string(), "arrangement", json!(moved)).unwrap();
+        let now: Value = serde_json::from_str(&text).unwrap();
+        let first = now["arrangement"]["left"][0].as_array().unwrap();
+        let these = ["clock", "workspaces", "cpu", "nowhere-one"].map(|name| json!(name));
+        assert_eq!(
+            first
+                .iter()
+                .filter(|name| these.contains(name))
+                .collect::<Vec<_>>(),
+            these.iter().collect::<Vec<_>>()
+        );
+        assert_eq!(now["arrangement"]["right"][0][0], "nowhere-two");
+        assert_eq!(
+            (&now["widgets"], &now["nowhere-two"], &now["sections"]),
+            (&given["widgets"], &given["nowhere-two"], &given["sections"])
+        );
+        // What can't be anyone's name is still said, as is a setting nobody ever had.
+        assert_eq!(
+            Settings::read(r#"{"sections":{"cpuu":3},"what":{}}"#)
+                .1
+                .len(),
+            2
+        );
     }
 
     #[test]
@@ -578,7 +675,7 @@ mod tests {
         let (settings, ignored) = Settings::read(&given.to_string());
         assert_eq!(ignored, Vec::<String>::new());
         assert_eq!(settings.arrangement.counts()[0], 0);
-        assert_eq!(settings.bar.primary_monitor_only, [Item::Cpu]);
+        assert_eq!(settings.bar.primary_monitor_only, [cpu()]);
         assert!(settings.pinned().is_none());
         use crate::keys::Shortcut;
         let key = |settings: &Settings| {
@@ -618,17 +715,16 @@ mod tests {
             let given = json!({"left": ["cpu", "clock"], "middle": [], "right": ["workspaces"]});
             let (own, ignored) = read(json!({"bar": bar, "arrangement": given}));
             assert_eq!((own.counts(), ignored.len()), (counts, 0), "{bar}");
-            use Item::*;
-            assert_eq!(own.groups()[..2], [vec![Cpu, Clock], vec![Media]]);
-            assert_eq!(own.groups()[2][..3], [Workspaces, Volume, Network]);
+            assert_eq!(own.groups()[..2], [vec![cpu(), clock()], vec![media()]]);
+            assert_eq!(own.groups()[2][..3], [workspaces(), volume(), network()]);
             assert!(all_there(&own));
         }
         // Mistakes are still said, and only a part with one starts over.
-        let given = json!({"left": ["what"], "middle": ["cpu"]});
+        let given = json!({"left": ["What?"], "middle": ["cpu"]});
         let bar = json!({"groupPlacement": "nowhere"});
         let (own, ignored) = read(json!({"bar": bar, "arrangement": given}));
         assert_eq!((own.counts(), ignored.len()), ([0, 3, 0], 2), "{ignored:?}");
-        assert_eq!(own.groups()[0], [Item::Workspaces]);
+        assert_eq!(own.groups()[0], [workspaces()]);
         // The new way of saying it goes before the old one.
         let given = json!({"middle": [["cpu"]]});
         let bar = json!({"groupPlacement": "spread"});
@@ -684,11 +780,11 @@ mod tests {
         let (one, ignored) = read(json!({"left": null, "middle": given, "right": null}));
         assert_eq!((one.counts(), ignored.len()), ([0, 1, 0], 0));
         assert!(all_there(&one));
-        let single: Vec<_> = Item::ALL.iter().map(|item| json!([item])).collect();
+        let single: Vec<_> = Item::all().iter().map(|item| json!([item])).collect();
         for part in ["left", "middle", "right"] {
             let mut given = json!({"left": null, "middle": null, "right": null});
             given[part] = json!(single);
-            assert_eq!(arranged(given).groups().len(), MOST_GROUPS);
+            assert_eq!(arranged(given).groups().len(), most_groups());
         }
         // Someone who sets it is told instead.
         let set = |value| Settings::edit("", "arrangement", value);
@@ -698,27 +794,29 @@ mod tests {
 
     #[test]
     fn sections_move_to_where_they_are_dropped() {
-        use Item::*;
         let start = Arrangement::default();
         let group = |arrangement: Arrangement, at: usize| arrangement.groups()[at].clone();
-        assert_eq!(group(start.moved(Clock, 1, 2), 1), [Media, Clock]);
-        assert_eq!(start.moved(Clock, 1, 0), start);
-        assert_eq!(start.moved(Clock, 1, 1), start);
-        assert_eq!(group(start.moved(Media, 0, 0), 0), [Media, Workspaces]);
-        assert_eq!(group(start.moved(Cpu, 0, 99), 0), [Workspaces, Cpu]);
+        assert_eq!(group(start.moved(clock(), 1, 2), 1), [media(), clock()]);
+        assert_eq!(start.moved(clock(), 1, 0), start);
+        assert_eq!(start.moved(clock(), 1, 1), start);
+        assert_eq!(
+            group(start.moved(media(), 0, 0), 0),
+            [media(), workspaces()]
+        );
+        assert_eq!(group(start.moved(cpu(), 0, 99), 0), [workspaces(), cpu()]);
         // The last one takes its group along.
-        assert_eq!(start.moved(Workspaces, 1, 0).counts(), [0, 2, 0]);
+        assert_eq!(start.moved(workspaces(), 1, 0).counts(), [0, 2, 0]);
         // There and back through every place, whatever groups there are.
         for start in [start, two_and_two()] {
-            let mut there = start.with_everywhere(Cpu).swap_remove(0);
-            assert_eq!(there.left.0[0], [Cpu]);
+            let mut there = start.with_everywhere(cpu()).swap_remove(0);
+            assert_eq!(there.left.0[0], [cpu()]);
             let others = there.groups()[1..].concat();
             let mut seen = vec![there.clone()];
-            while there != there.nudged(Cpu, true) {
-                there = there.nudged(Cpu, true);
+            while there != there.nudged(cpu(), true) {
+                there = there.nudged(cpu(), true);
                 assert!(all_there(&there) && !there.groups().contains(&Vec::new()));
                 let mut now = there.groups().concat();
-                now.retain(|item| *item != Cpu);
+                now.retain(|item| *item != cpu());
                 assert_eq!(now, others);
                 seen.push(there.clone());
             }
@@ -727,9 +825,9 @@ mod tests {
                 seen.len(),
                 others.len() + start.groups().len() + start.groups().len() + 3
             );
-            assert_eq!(there.right.0.last().unwrap(), &[Cpu]);
+            assert_eq!(there.right.0.last().unwrap(), &[cpu()]);
             for before in seen.iter().rev().skip(1) {
-                there = there.nudged(Cpu, false);
+                there = there.nudged(cpu(), false);
                 assert_eq!(there, *before);
             }
         }
@@ -737,14 +835,14 @@ mod tests {
 
     #[test]
     fn past_the_end_of_a_group_is_one_of_its_own() {
-        use Item::*;
+        use crate::settings::items::*;
         let start = Arrangement::default();
-        let own = start.nudged(Media, true);
+        let own = start.nudged(media(), true);
         assert_eq!(own.counts(), [0, 4, 0]);
-        assert_eq!(own.groups()[1..3], [vec![Clock], vec![Media]]);
-        let next = own.nudged(Media, true);
-        assert_eq!(next.groups()[1..3][0], [Clock]);
-        assert_eq!(next.groups()[2][..2], [Media, Volume]);
+        assert_eq!(own.groups()[1..3], [vec![clock()], vec![media()]]);
+        let next = own.nudged(media(), true);
+        assert_eq!(next.groups()[1..3][0], [clock()]);
+        assert_eq!(next.groups()[2][..2], [media(), volume()]);
         // And over to the next side.
         let right = start.nudged(Gear, true).nudged(Gear, true);
         assert_eq!(
@@ -755,7 +853,6 @@ mod tests {
 
     #[test]
     fn groups_move_between_the_sides() {
-        use Item::*;
         // What was a choice of its own is two moves.
         let start = Arrangement::default();
         let spread = start.group_moved(0, Side::Left, 0);
@@ -764,29 +861,32 @@ mod tests {
             (spread.counts(), spread.groups()),
             ([1, 1, 1], start.groups())
         );
-        let by_key = start.group_nudged(Workspaces, false);
-        assert_eq!(by_key.group_nudged(Cpu, true), spread);
+        let by_key = start.group_nudged(workspaces(), false);
+        assert_eq!(by_key.group_nudged(cpu(), true), spread);
         // Within a side they change places.
         let turned = start.group_moved(0, Side::Center, 1);
-        assert_eq!(turned.groups()[..2], [vec![Clock, Media], vec![Workspaces]]);
+        assert_eq!(
+            turned.groups()[..2],
+            [vec![clock(), media()], vec![workspaces()]]
+        );
         // One place at a time from end to end, and back the same way.
         for start in [two_and_two(), Arrangement::default()] {
-            let mut there = start.group_nudged(Workspaces, false);
+            let mut there = start.group_nudged(workspaces(), false);
             assert_eq!(there.at(Side::Left).start, 0);
-            while there != there.group_nudged(Workspaces, false) {
-                there = there.group_nudged(Workspaces, false);
+            while there != there.group_nudged(workspaces(), false) {
+                there = there.group_nudged(workspaces(), false);
             }
             let mut seen = vec![there.clone()];
-            while there != there.group_nudged(Workspaces, true) {
-                there = there.group_nudged(Workspaces, true);
+            while there != there.group_nudged(workspaces(), true) {
+                there = there.group_nudged(workspaces(), true);
                 assert!(all_there(&there) && there.total() == start.total());
                 seen.push(there.clone());
             }
-            assert_eq!(there.right.0.last().unwrap(), &[Workspaces]);
+            assert_eq!(there.right.0.last().unwrap(), &[workspaces()]);
             // Past each of the others, and over both borders.
             assert_eq!(seen.len(), start.total() - 1 + 3);
             for before in seen.iter().rev().skip(1) {
-                there = there.group_nudged(Workspaces, false);
+                there = there.group_nudged(workspaces(), false);
                 assert_eq!(there, *before);
             }
         }

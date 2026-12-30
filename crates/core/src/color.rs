@@ -1,7 +1,7 @@
 use crate::presets::{PRESETS, Theme};
 
 /// An opaque sRGB colour, as `0xrrggbb`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Rgb(pub u32);
 
 impl Rgb {
@@ -97,19 +97,6 @@ impl Theme {
             .filter(|(off, _)| *off < 16.0)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map_or(Rgb(0xf0a830), |(_, rgb)| rgb)
-    }
-
-    /// Which colour a workspace has. A number in its name decides it, so it stays the same when others come and go.
-    pub fn workspace(&self, name: &str, position: usize) -> Rgb {
-        let digits: String = name
-            .chars()
-            .skip_while(|c| !c.is_ascii_digit())
-            .take_while(char::is_ascii_digit)
-            .collect();
-        let index = digits
-            .parse::<usize>()
-            .map_or(position, |n| n.wrapping_add(4));
-        self.ws[index % 5]
     }
 }
 
@@ -214,16 +201,6 @@ mod tests {
     fn contrast_has_the_wcag_range() {
         assert!((Rgb(0).contrast(Rgb(0xffffff)) - 21.0).abs() < 0.01);
         assert!((Rgb(0x777777).contrast(Rgb(0x777777)) - 1.0).abs() < 0.001);
-    }
-
-    #[test]
-    fn workspace_colour_follows_the_number_in_the_name() {
-        let tau = theme("tau").unwrap();
-        assert_eq!(tau.workspace("1", 9), tau.ws[0]);
-        assert_eq!(tau.workspace("web 5", 0), tau.ws[4]);
-        assert_eq!(tau.workspace("6", 0), tau.ws[0]);
-        assert_eq!(tau.workspace("0", 0), tau.ws[4]);
-        assert_eq!(tau.workspace("chat", 2), tau.ws[2]);
     }
 
     #[test]

@@ -1,11 +1,11 @@
 //! Settings from a file: Quartz's own, or neosoft's of any version. Nothing is changed here; it says what would be.
 
-use crate::hidden::{TRAY_READY, unfinished_setting};
 use crate::{
     colors,
-    form::{self, Control, PAGES, Row},
+    form::{self, Control, Row, pages},
     presets,
     settings::{Item, Settings},
+    widget,
 };
 use serde_json::{Map, Value, json};
 
@@ -469,11 +469,10 @@ fn neosofts(
     let mut arrangement = [None, None, None];
     let mut own = Vec::new();
     let (mut placement, mut position) = (None, None);
-    let known_here = |(path, _): &&(String, Value)| !unfinished_setting(path);
     // It has any two themes for something dark and light behind it, and doesn't use the one for always then.
     let pair = value("theme.adaptive") == Some(&json!(true))
         && value("theme.darkBackdropPreset").is_some_and(Value::is_string);
-    for (path, value) in all.iter().filter(known_here) {
+    for (path, value) in &all {
         let path = path.as_str();
         if pair && path == "theme.preset" {
             continue;
@@ -599,15 +598,13 @@ fn neosofts(
             },
             "bar.primaryMonitorOnly" => {
                 let items = value.as_array().into_iter().flatten();
-                let mut ours: Vec<&str> = items
-                    .filter_map(Value::as_str)
-                    .filter_map(finished)
-                    .collect();
+                let mut ours: Vec<&str> =
+                    items.filter_map(Value::as_str).filter_map(item).collect();
                 ours.dedup();
                 set(&mut plan, path, path, json!(ours));
             }
             "bar.pinToCenter" => match value.as_str() {
-                Some(name) => match finished(name) {
+                Some(name) => match item(name) {
                     Some(name) => set(&mut plan, path, path, name.into()),
                     None => plan
                         .left_out
@@ -688,11 +685,6 @@ fn item(name: &str) -> Option<&'static str> {
     })
 }
 
-/// The same for those that are more than a place in a group yet.
-fn finished(name: &str) -> Option<&'static str> {
-    item(name).filter(|name| *name != "tray" || TRAY_READY)
-}
-
 /// neosoft's three groups as sections of ours. Each once, those that are missing at the end of the group they start in,
 /// and what only Quartz has where it is by default.
 fn arranged(given: [Option<&Vec<Value>>; 3]) -> [Vec<&'static str>; 3] {
@@ -723,13 +715,15 @@ fn arranged(given: [Option<&Vec<Value>>; 3]) -> [Vec<&'static str>; 3] {
     // Before the power button if that's last, and else at the end.
     let end = groups[2].len();
     let last_is_power = groups[2].last() == Some(&"power");
-    groups[2].insert(end - usize::from(last_is_power), "limits");
+    let at = end - usize::from(last_is_power);
+    let widgets = widget::ALL.iter().map(|spec| spec.name);
+    groups[2].splice(at..at, ["limits"].into_iter().chain(widgets));
     groups
 }
 
 /// Where a setting is in the settings window.
 fn row_of(path: &str) -> Option<(&'static str, &'static Row)> {
-    PAGES.iter().find_map(|page| {
+    pages().iter().find_map(|page| {
         page.groups.iter().find_map(|group| {
             let row = group.rows.iter().find(|row| row.path == path)?;
             let title = if group.title.is_empty() {
@@ -747,13 +741,24 @@ fn label(path: &str) -> String {
     if let Some(one) = colors::NAMES.iter().find(|one| one.path == path) {
         return format!("Colour of {}", one.label.to_lowercase());
     }
+    let lists = widget::ALL.iter().flat_map(|spec| spec.options);
+    let list = lists.filter_map(|one| match one.kind {
+        widget::Kind::List {
+            path: of, label, ..
+        } if of == path => Some(label),
+        _ => None,
+    });
+    if let Some(label) = list.last() {
+        return label.into();
+    }
     match path {
-        "tray.pinned" => return "Pinned icons".into(),
-        "tray.order" => return "Order of the icons".into(),
         "theme.preset" => return label(presets::FAMILY),
         "theme.darkBackdropPreset" => return label(presets::DARK),
         "theme.lightBackdropPreset" => return label(presets::LIGHT),
         _ => {}
+    }
+    if let Some(item) = path.strip_prefix("sections.").and_then(Item::named) {
+        return form::item_name(item).into();
     }
     match row_of(path) {
         Some((title, row)) if title.eq_ignore_ascii_case(row.label) => title.into(),
@@ -772,6 +777,11 @@ fn valued(path: &str, value: &Value) -> String {
         }
         _ => None,
     };
+    if let Value::Bool(on) = value
+        && path.starts_with("sections.")
+    {
+        return if *on { "On the bar" } else { "Hidden" }.into();
+    }
     named.unwrap_or_else(|| said(value))
 }
 
@@ -797,12 +807,20 @@ fn said(value: &Value) -> String {
     }
 }
 
+/// What showing a widget does, if this is its switch and it takes over a part of Windows.
+fn shows_taking(path: &str) -> Option<&'static str> {
+    widget::ALL
+        .iter()
+        .find(|spec| spec.show_path == path)?
+        .takes
+}
+
 /// Whether a setting with this value takes over a part of Windows, takes the focus or asks someone on the internet.
 fn takes_over(path: &str, value: &Value) -> Option<&'static str> {
     let on = *value == true;
     Some(match path {
         _ if path.starts_with("keys.") && value != "" => "takes a key away from other programs",
-        "sections.tray" if *value != false => "stands in for Windows' own tray",
+        _ if *value != false && shows_taking(path).is_some() => return shows_taking(path),
         "bar.reserveSpace" if on => "keeps windows off the bar's space",
         "bar.holdFocus" if on => "takes the focus from borderless games",
         "bar.clickThrough" if on => "lets every click go through the bar",
@@ -825,9 +843,7 @@ fn compare(current: &str, plan: &mut Plan) {
         leaves(&value, String::new(), &mut all);
         // Each colour is a line of its own.
         let colours = form::value(&Settings::read(text).0, "theme.colors");
-        all.retain(|(path, _)| {
-            path != "theme.colors" && !path.starts_with("arrangement.") && !unfinished_setting(path)
-        });
+        all.retain(|(path, _)| path != "theme.colors" && !path.starts_with("arrangement."));
         for one in &colors::NAMES {
             let value = colours.get(one.name).cloned().unwrap_or(Value::Null);
             all.push((one.path.to_owned(), value));
@@ -845,7 +861,14 @@ fn compare(current: &str, plan: &mut Plan) {
             valued(path, old),
             valued(path, new)
         );
-        if path == "sections.workspaces" && *new == false {
+        let hidden = path
+            .strip_prefix("sections.")
+            .filter(|_| *new == false)
+            .and_then(Item::named);
+        if hidden
+            .and_then(Item::widget)
+            .is_some_and(|spec| spec.through)
+        {
             line += ", and the click-through icon goes with them";
         }
         if let Some(why) = takes_over(path, new) {

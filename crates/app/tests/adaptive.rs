@@ -187,7 +187,7 @@ fn islands_follow_what_is_behind_them() {
     let _alone = alone();
     let bar = Running::start(1, &[("QUARTZ_PRETEND", "pointer")]);
     let status = bar.until("the islands", |s| {
-        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"].is_null()
+        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"]["percent"].is_null()
     });
     let islands: Vec<_> = {
         let status = bar.settled();
@@ -301,7 +301,7 @@ fn a_whole_bar_goes_by_what_is_behind_all_of_it() {
     let _alone = alone();
     let bar = Running::start(9, &[("QUARTZ_PRETEND", "pointer")]);
     bar.until("the islands", |s| {
-        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"].is_null()
+        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"]["percent"].is_null()
     });
     let status = bar.settled();
     let [first, last] = [0, 1].map(|at| numbers(&status["islands"][at]));
@@ -381,7 +381,7 @@ fn follows(fills: bool) {
     }
     let bar = Running::start(9, &more);
     bar.until("the islands", |s| {
-        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"].is_null()
+        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"]["percent"].is_null()
     });
     let status = bar.settled();
     let [first, last] = [0, 1].map(|at| numbers(&status["islands"][at]));
@@ -434,7 +434,7 @@ fn text_reads_over_what_is_behind_it() {
     let _alone = alone();
     let bar = Running::start(9, &[("QUARTZ_PRETEND", "pointer")]);
     bar.until("the islands", |s| {
-        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"].is_null()
+        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"]["percent"].is_null()
     });
     bar.set("theme.preset", "catppuccin-mocha");
     assert!(bar.ask(&["skin", "glass"]).0);
@@ -514,7 +514,7 @@ fn it_keeps_up_with_a_window_pulled_away_and_back() {
     let _alone = alone();
     let bar = Running::start(9, &[("QUARTZ_PRETEND", "pointer")]);
     bar.until("the islands", |s| {
-        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"].is_null()
+        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"]["percent"].is_null()
     });
     bar.set("glass.tint", "0");
     assert!(bar.ask(&["skin", "glass"]).0);
@@ -586,7 +586,7 @@ fn colours_follow_a_window_that_moves_all_the_time() {
     let _alone = alone();
     let bar = Running::start(9, &[("QUARTZ_PRETEND", "pointer")]);
     bar.until("the islands", |s| {
-        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"].is_null()
+        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"]["percent"].is_null()
     });
     let status = bar.settled();
     let [first, last] = [0, 1].map(|at| numbers(&status["islands"][at]));
@@ -647,7 +647,7 @@ fn it_follows_quick_switches() {
     let _alone = alone();
     let bar = Running::start(9, &[("QUARTZ_PRETEND", "pointer")]);
     bar.until("the islands", |s| {
-        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"].is_null()
+        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"]["percent"].is_null()
     });
     let status = bar.settled();
     let [first, last] = [0, 1].map(|at| numbers(&status["islands"][at]));
@@ -723,7 +723,7 @@ fn groups_change_together_and_nothing_piles_up() {
     let _alone = alone();
     let bar = Running::start(9, &[("QUARTZ_PRETEND", "pointer")]);
     bar.until("the islands", |s| {
-        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"].is_null()
+        s["islands"].as_array().is_some_and(|i| i.len() == 2) && !s["volume"]["percent"].is_null()
     });
     assert!(bar.ask(&["skin", "glass"]).0);
     let status = bar.settled();

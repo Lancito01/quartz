@@ -177,6 +177,17 @@ impl Ring {
         self.part
     }
 
+    /// Has it that full already, so that one that takes another's place doesn't fill up anew.
+    pub fn start_at(&mut self, part: f32) -> Result<()> {
+        self.part = part;
+        self.geometry.SetTrimEnd(part.clamp(0.0, 1.0))
+    }
+
+    /// Where it was last set without moving there.
+    pub fn set_at(&self) -> Result<f32> {
+        self.geometry.TrimEnd()
+    }
+
     /// Fills it to `part`, from 0 to 1, over a moment or at once.
     pub fn fill(&mut self, part: f32, slowly: bool, mover: &Mover) -> Result<()> {
         if part != self.part {

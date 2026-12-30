@@ -3,6 +3,7 @@
 
 use crate::{
     flyout::{Act, Ink, Line, Look, Part, Plate, Role, Sheet, Sign},
+    graph::History,
     panel::Rect,
 };
 
@@ -30,6 +31,9 @@ pub fn part(id: &str, rect: Rect, look: Look) -> Part {
         name: String::new(),
         role: Role::None,
         act: None,
+        tip: None,
+        of: None,
+        slides: false,
     }
 }
 
@@ -73,6 +77,22 @@ pub struct Column {
 }
 
 impl Column {
+    /// A graph of the last 2 minutes of percentages, the first of `history`.
+    pub fn percent(&mut self, id: &str, history: &History, ink: Ink, what: &str) {
+        let line = Line {
+            points: history.levels(0, 100.0),
+            ink,
+        };
+        self.graph(
+            id,
+            4.0,
+            [("Last 2 minutes", "span"), ("100%", "scale")],
+            vec![line],
+            false,
+            &format!("Graph of {what}"),
+        );
+    }
+
     pub fn new(rem: f32) -> Self {
         Self::wide(rem, WIDTH)
     }
@@ -85,6 +105,7 @@ impl Column {
                 height: 0.0,
                 parts: Vec::new(),
                 turned: 0,
+                pages: None,
             },
             rem,
             y: AROUND * rem,
@@ -234,6 +255,18 @@ impl Column {
                 ..part(&id, rect, text(words, rem, Ink::Quiet))
             });
         }
+    }
+
+    /// All of another sheet under it, as one that belongs together.
+    pub fn take(&mut self, sheet: Sheet) {
+        let down = self.y - AROUND * self.rem;
+        let mut bottom = self.y;
+        for mut part in sheet.parts {
+            part.rect.y += down;
+            bottom = bottom.max(part.whole().bottom());
+            self.put(part);
+        }
+        (self.y, self.after) = (bottom + APART * self.rem, APART * self.rem);
     }
 
     pub fn end(mut self) -> Sheet {

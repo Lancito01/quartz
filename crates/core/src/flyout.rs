@@ -4,52 +4,50 @@
 
 use crate::{
     color::Rgb,
-    home,
     panel::Rect,
-    power::Action,
     presets::Theme,
     settings::{Edge, Item},
     tiling::Layout,
+    widget::Symbol,
 };
+
+pub use crate::disc::{Disc, Spot};
 
 /// The sections that have one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Volume,
-    Media,
-    Network,
-    /// The processor's, the memory's, the disks' or the battery's.
-    System(Item),
-    Power,
-    Limits,
+    /// One of a widget's.
+    Widget(Item),
     /// The layout of the workspace, opened from its map.
     Tiling,
-    Tray,
-    /// Timers, focus and the to-do list.
-    Home,
+    /// Widgets that wait for a yes or a no. It opens by itself, from the warning sign.
+    Approval,
 }
 
 impl Kind {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Volume => "Volume and devices",
-            Self::Media => "Player",
-            Self::Network => "Network",
-            Self::System(Item::Memory) => "Memory",
-            Self::System(Item::Disk) => "Disks",
-            Self::System(Item::Battery) => "Battery",
-            Self::System(_) => "Processor",
-            Self::Power => "Power",
-            Self::Limits => "AI limits",
+            Self::Approval => "Widgets waiting",
+            Self::Widget(item) => item
+                .widget()
+                .and_then(|spec| spec.flyout)
+                .unwrap_or(item.name()),
             Self::Tiling => "Layouts",
-            Self::Tray => "Tray",
-            Self::Home => "Home",
+        }
+    }
+
+    /// Whether it leaves the focus where it is, unless someone types there or a key opened it.
+    pub fn leaves_focus(self) -> bool {
+        match self {
+            Self::Widget(item) => item.widget().is_some_and(|spec| spec.leaves_focus),
+            Self::Approval => true,
+            Self::Tiling => false,
         }
     }
 }
 
 /// A colour of the theme, by what it's for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Ink {
     Text,
     Quiet,
@@ -61,6 +59,8 @@ pub enum Ink {
     End,
     /// Something's off that's usually on, or a day of the weekend.
     Alert,
+    /// The theme's colour for what's about the sky.
+    Sky,
 }
 
 /// How much of the colour behind the parts of a flyout is a well's, over glass.
@@ -132,12 +132,13 @@ impl Ink {
             Self::Start => theme.volume_start,
             Self::End => theme.volume_end,
             Self::Alert => theme.icon,
+            Self::Sky => theme.weather,
         }
     }
 }
 
 /// Small pictures, drawn by whoever shows them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Sign {
     /// With this many waves, up to 2.
     Speaker(u8),
@@ -166,13 +167,14 @@ pub enum Sign {
     Restart,
     Power,
     /// What's left of something.
-    Limits,
-    Tray,
+    Gauge,
     /// What's still to do, and what's done.
     Open,
     Done,
     Add,
     Close,
+    /// The icon of a widget.
+    Own(Item),
     /// To the next one, and to the end of it all.
     Skip,
     Stop,
@@ -180,8 +182,11 @@ pub enum Sign {
     Fold(bool),
 }
 
+/// How wide the picture of an icon is, by the font size.
+pub const PICTURE: f32 = 1.25;
+
 /// What a sign stands on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Plate {
     /// Nothing, until the pointer is there.
     Bare,
@@ -195,14 +200,14 @@ pub enum Plate {
 }
 
 /// One line of a graph, as points from 0 to 1 across and up.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Line {
     pub points: Vec<(f32, f32)>,
     pub ink: Ink,
 }
 
 /// How a part looks. Lengths are in pixels at 100% scaling.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Look {
     /// The ground of one thing, with some of the accent if it's `lit`.
     Tile {
@@ -222,7 +227,8 @@ pub enum Look {
         icon: Option<String>,
         small: bool,
     },
-    /// The icon of a program in the tray, or a window without one, in the middle of its place. It lights up under the pointer.
+    /// The icon of a program, or a window without one, in the middle of its place. It lights up under the pointer, and
+    /// with `Act::Widget` it's clicked like the program's own, and dragged.
     Icon {
         key: Option<String>,
     },
@@ -278,6 +284,17 @@ pub enum Look {
         off: bool,
     },
     Line,
+    /// A thick line through these colours, with a knob on it.
+    Track {
+        stops: Vec<Rgb>,
+    },
+    /// A round field to point at, which fills its place.
+    Disc(Disc),
+    /// A disc of any colour, with a ring around it if it's the one that's `chosen`.
+    Swatch {
+        rgb: Rgb,
+        chosen: bool,
+    },
     /// A line too, which waves behind the value and flows back from it while it's `moving`.
     Flow {
         moving: bool,
@@ -297,6 +314,29 @@ pub enum Look {
         areas: Vec<[f32; 4]>,
         ink: Ink,
     },
+    /// A picture of Quartz's own, as large as fits.
+    Symbol {
+        symbol: Symbol,
+        ink: Ink,
+    },
+    /// A stretch of a scale, from 0 to 1, in these colours from its start to its end, with a dot for one place on it.
+    Range {
+        from: f32,
+        to: f32,
+        stops: Vec<Rgb>,
+        dot: Option<f32>,
+    },
+    /// Pictures that are PNG files, side by side, cut to the part: the squares of a map. In `dim` they're grey, and dark
+    /// where they were light.
+    Tiles {
+        images: Vec<Tile>,
+        dim: bool,
+    },
+    /// A field of values that changes over time, smoothed from a small grid and going round. Without animations only its
+    /// first moment shows.
+    Film(Box<Film>),
+    /// Where something will be once it has come: a shape of its ground that breathes.
+    Skeleton,
     /// A text on a ground that lights up under the pointer.
     Row {
         text: String,
@@ -342,13 +382,38 @@ impl Look {
                 let inks = |lines: &[Line]| lines.iter().map(|line| line.ink).collect::<Vec<_>>();
                 mirrored == other && inks(lines) == inks(others)
             }
+            // Another one would fade over the old one, with its knob twice: the colours can change while it's dragged.
+            (Self::Track { .. }, Self::Track { .. }) => true,
             _ => self == other,
         }
     }
 }
 
+/// One square of `Look::Tiles`, at this place on the part.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Tile {
+    pub at: Rect,
+    #[serde(with = "crate::remote::base64")]
+    pub png: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Film {
+    pub columns: u32,
+    pub rows: u32,
+    /// Each a value for each place, row by row, and what's written at the bottom left while it shows.
+    pub frames: Vec<(String, Vec<u8>)>,
+    /// Which colour a value is, and how much of it can be seen, between these.
+    pub ramp: Vec<(u8, Rgb, u8)>,
+    /// All of them once.
+    pub seconds: f32,
+    /// What a line along the bottom says on the way, as far apart as they're along it: the first and last at its ends, and
+    /// the one for where it's got to over its knob. Without any, each frame's is written at the bottom left.
+    pub line: Vec<String>,
+}
+
 /// A value that can be moved.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Slide {
     /// From 0 to `end`.
     pub value: f32,
@@ -358,6 +423,9 @@ pub struct Slide {
     pub page: f32,
     /// The value in words.
     pub said: String,
+    /// The wheel over it scrolls and leaves it as it is.
+    #[serde(default)]
+    pub still: bool,
 }
 
 impl Slide {
@@ -368,7 +436,7 @@ impl Slide {
 }
 
 /// What it is to a screen reader, and to the keyboard.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Role {
     /// Only there to be seen.
     None,
@@ -378,6 +446,8 @@ pub enum Role {
     /// One of several, of which one is chosen.
     Choice(bool),
     Slider(Slide),
+    /// A place that's moved in two directions.
+    Disc(Spot),
     /// With what's in it.
     Edit(String),
 }
@@ -385,29 +455,8 @@ pub enum Role {
 /// What using a part does, and to which thing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Act {
-    Mute(String),
-    Level(String),
-    /// Makes a device the one everything uses.
-    Use(String),
-    /// These are about a player: plays or pauses it, goes to another track or another place in it, and shows it on the bar.
-    Play(String),
-    Previous(String),
-    Next(String),
-    Seek(String),
-    Show(String),
-    /// Opens the player's flyout.
-    Player,
-    /// Shows all of a list, or only the first ones again.
-    Unfold(String),
-    /// So many months on in the calendar, or back, and back to today's.
-    Month(i32),
-    Today,
-    /// Shows what's on that day, by its number.
-    Day(i64),
-    /// Does this to the PC, on the second click.
-    Power(Action),
-    /// Cancels what's coming.
-    Stay,
+    /// The owner's yes or no to a widget, by its name.
+    Allow(String, bool),
     /// Gives the workspace this layout. The one it has already puts moved windows back.
     Layout(Layout),
     /// Turns auto tiling on or off for the workspace alone.
@@ -418,14 +467,13 @@ pub enum Act {
     ResetWindows,
     UseDefault,
     TilingSettings,
-    /// Clicks an icon in the tray, by its name.
-    Tray(String),
-    Home(home::Do),
-    /// Leaves the sign on the bar out for the program with this file, or has it there again.
-    Quiet(String),
+    /// Something of the open widget's own, as it wrote it.
+    Widget(String),
+    /// The same of another one, whose card is on the flyout.
+    Of(Item, String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Part {
     /// Stays the same as long as it's about the same thing.
     pub id: String,
@@ -435,6 +483,33 @@ pub struct Part {
     pub name: String,
     pub role: Role,
     pub act: Option<Act>,
+    /// What a click does, for what only shows a sign that doesn't say it by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip: Option<String>,
+    /// The row it's on, which is the id of what's a [`Look::Row`] there. A row is dragged up and down with all that's on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
+    /// Comes in from the side with another page.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slides: bool,
+}
+
+/// Only what's a widget's own crosses from one that isn't built in: it can't have Quartz do anything else by a click.
+impl serde::Serialize for Act {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Widget(does) => to.serialize_str(does),
+            _ => Err(serde::ser::Error::custom(
+                "only a widget's own acts can be sent",
+            )),
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Act {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        <String as serde::Deserialize>::deserialize(from).map(Self::Widget)
+    }
 }
 
 impl Part {
@@ -445,29 +520,41 @@ impl Part {
         }
     }
 
+    /// Whether holding it down and moving changes something.
+    pub fn drags(&self) -> bool {
+        matches!(self.role, Role::Slider(_) | Role::Disc(_))
+    }
+
     /// What a click does, in a word, for what only shows a sign.
     pub fn tip(&self) -> Option<&str> {
+        if self.tip.is_some() {
+            return self.tip.as_deref();
+        }
         Some(match (self.act.as_ref()?, &self.role, &self.look) {
-            (Act::Mute(_), Role::Toggle(true), _) => "Unmute",
-            (Act::Mute(_), ..) => "Mute",
+            // A round speaker or microphone that's on or off mutes, whosever it is.
             (
-                Act::Play(_),
                 _,
+                Role::Toggle(on),
                 Look::Round {
-                    sign: Sign::Pause, ..
+                    sign: Sign::Speaker(_) | Sign::SpeakerOff | Sign::Mic | Sign::MicOff,
+                    ..
                 },
-            ) => "Pause",
-            (Act::Play(_), ..) => "Play",
-            (Act::Previous(_), ..) => "Previous",
-            (Act::Next(_), ..) => "Next",
-            (Act::Month(..=-1), ..) => "Previous month",
-            (Act::Month(_), ..) => "Next month",
-            (Act::Today, ..) => "Back to today",
+            ) => {
+                if *on {
+                    "Unmute"
+                } else {
+                    "Mute"
+                }
+            }
+            (Act::Widget(_) | Act::Of(..), _, Look::Round { sign, .. }) => match sign {
+                Sign::Play => "Play",
+                Sign::Pause => "Pause",
+                Sign::Previous => "Previous",
+                Sign::Next => "Next",
+                _ => return None,
+            },
             (Act::Layout(layout), ..) => layout.name(),
-            (Act::Tray(_), ..) => &self.name,
-            (Act::Home(does), ..) => return does.tip(self),
-            (Act::Quiet(_), Role::Toggle(true), _) => "Leave off the bar",
-            (Act::Quiet(_), ..) => "Show on the bar",
+            (Act::Widget(_), _, Look::Icon { .. }) => &self.name,
             _ => return None,
         })
     }
@@ -498,13 +585,16 @@ impl Part {
 }
 
 /// Everything on a flyout, from the back to the front, in the order the keyboard goes through it.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Sheet {
     pub width: f32,
     pub height: f32,
     pub parts: Vec<Part>,
     /// Which of several pages is on it, for a new one to come in from the side it's on.
     pub turned: i32,
+    /// Where the wheel turns those pages. With such a place the arrows and page keys do too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages: Option<Rect>,
 }
 
 impl Sheet {
@@ -563,6 +653,8 @@ pub enum Move {
     Use,
     /// Sets it to this value.
     To(f32),
+    /// Moves a disc to this place.
+    At(f32, f32),
 }
 
 /// As Windows numbers them.
@@ -587,6 +679,23 @@ pub fn key(on: Option<&Part>, key: u16, shift: bool) -> Option<Move> {
     let slide = on.and_then(Part::slide);
     let by = |step: f32| slide.map(|slide| Move::To((slide.value + step).clamp(0.0, slide.end)));
     let (step, page) = slide.map_or((0.0, 0.0), |slide| (slide.step, slide.page));
+    if let Some(Role::Disc(spot)) = on.map(|part| &part.role) {
+        let way = match key {
+            LEFT => Some((-1.0, 0.0)),
+            RIGHT => Some((1.0, 0.0)),
+            UP => Some((0.0, -1.0)),
+            DOWN => Some((0.0, 1.0)),
+            _ => None,
+        };
+        if let Some((x, y)) = way {
+            let from = spot.at.unwrap_or_default();
+            let (x, y) = crate::disc::within((from.0 + x * spot.step, from.1 + y * spot.step));
+            return Some(Move::At(x, y));
+        }
+        if matches!(key, ENTER | SPACE) {
+            return None;
+        }
+    }
     match key {
         ESCAPE => Some(Move::Close),
         TAB if shift => Some(Move::Before),
@@ -602,6 +711,19 @@ pub fn key(on: Option<&Part>, key: u16, shift: bool) -> Option<Move> {
         ENTER | SPACE => on.filter(|_| slide.is_none()).map(|_| Move::Use),
         _ => None,
     }
+}
+
+/// How many pages a key turns, with 0 for back to the first one: a line up or down is as many as twelve.
+pub fn turns(key: u16) -> Option<i32> {
+    use keys::*;
+    Some(match key {
+        PAGE_UP | LEFT => -1,
+        PAGE_DOWN | RIGHT => 1,
+        UP => -12,
+        DOWN => 12,
+        HOME => 0,
+        _ => return None,
+    })
 }
 
 /// How far a key moves a flyout with nothing on it to go to, at a height that shows `view` of it.
@@ -660,7 +782,10 @@ mod tests {
             look: Look::Tile { lit: false },
             name: String::new(),
             role,
-            act: act.then(|| Act::Use(id.into())),
+            act: act.then(|| Act::Widget(id.into())),
+            tip: None,
+            of: None,
+            slides: false,
         }
     }
 
@@ -671,11 +796,13 @@ mod tests {
             step: 1.0,
             page: 5.0,
             said: String::new(),
+            still: false,
         };
         Sheet {
             width: 120.0,
             height: 300.0,
             turned: 0,
+            pages: None,
             parts: vec![
                 part("ground", 0.0, Role::None),
                 part("mute", 0.0, Role::Toggle(false)),
@@ -862,5 +989,33 @@ mod tests {
         };
         assert!(graph(0.1, Ink::Accent).is_like(&graph(0.9, Ink::Accent)));
         assert!(!graph(0.1, Ink::Accent).is_like(&graph(0.1, Ink::Second)));
+    }
+
+    #[test]
+    fn a_track_whose_colours_change_stays_the_same_part() {
+        // A new one would fade over the old one while it's dragged, with its knob twice.
+        let track = |end| Look::Track {
+            stops: vec![Rgb(0), Rgb(end)],
+        };
+        assert!(track(1).is_like(&track(2)));
+    }
+
+    #[test]
+    fn arrows_move_the_place_on_a_disc_and_keep_it_on_it() {
+        let mut disc = part("disc", 0.0, Role::None);
+        disc.role = Role::Disc(Spot {
+            at: Some((0.0, -0.96)),
+            step: 0.08,
+            said: String::new(),
+        });
+        assert_eq!(key(Some(&disc), 0x26, false), Some(Move::At(0.0, -1.0)));
+        assert_eq!(key(Some(&disc), 0x0d, false), None);
+    }
+
+    #[test]
+    fn keys_turn_pages() {
+        use keys::*;
+        let all = [LEFT, PAGE_DOWN, UP, DOWN, HOME, ENTER].map(turns);
+        assert_eq!(all, [Some(-1), Some(1), Some(-12), Some(12), Some(0), None]);
     }
 }

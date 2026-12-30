@@ -24,6 +24,19 @@ pub struct Shape {
     pub flare: f32,
     /// Whether its left and right end have curves, or are cut off straight.
     pub curves: [bool; 2],
+    /// A point out of a rounded box, towards what it's about.
+    pub point: Option<Point>,
+}
+
+/// The point of a [`Shape`]. It only fits one width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Point {
+    /// Where its tip is, from the left.
+    pub x: f32,
+    pub wide: f32,
+    pub tall: f32,
+    /// At the bottom, and not the top.
+    pub below: bool,
 }
 
 /// Farther away than any bar is wide.
@@ -36,12 +49,13 @@ impl Shape {
             radius,
             flare: 0.0,
             curves: [true; 2],
+            point: None,
         }
     }
 
     /// Whether a rounded box is all it takes.
     pub fn is_plain(&self) -> bool {
-        self.edge.is_none()
+        self.edge.is_none() && self.point.is_none()
     }
 
     /// Down the left end, as if the edge were at the top. `out` is how far outside of the shape.
@@ -88,10 +102,28 @@ impl Shape {
     pub fn points(&self, width: f32, height: f32, out: f32) -> Vec<Vector2> {
         let mut points = self.end(self.curves[0], height, out);
         let right = self.end(self.curves[1], height, out);
+        // As the outline goes: along the bottom to the right, and back along the top.
+        let spike = self.point.map(|point| {
+            let (half, tall) = (point.wide / 2.0, point.tall);
+            let slope = half.hypot(tall);
+            let foot = half + out * (slope - half) / tall;
+            let (edge, tip, way) = match point.below {
+                true => (height + out, height + tall + out * slope / half, -1.0),
+                false => (-out, -tall - out * slope / half, 1.0),
+            };
+            let corners = [(way * foot, edge), (0.0, tip), (-way * foot, edge)];
+            corners.map(|(x, y)| Vector2 {
+                X: point.x + x,
+                Y: y,
+            })
+        });
+        let below = self.point.is_some_and(|point| point.below);
+        points.extend(spike.iter().filter(|_| below).flatten());
         points.extend(right.iter().rev().map(|point| Vector2 {
             X: width - point.X,
             Y: point.Y,
         }));
+        points.extend(spike.iter().filter(|_| !below).flatten());
         self.turned(points, height)
     }
 
@@ -149,6 +181,7 @@ mod tests {
             radius: 20.0,
             flare: 20.0,
             curves,
+            point: None,
         }
     }
 

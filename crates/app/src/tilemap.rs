@@ -75,7 +75,7 @@ pub struct Tiles {
     look: Option<MapLook>,
 }
 
-/// The map in its place beside the workspaces.
+/// The map in its place beside the tabs.
 pub struct PlacedMap {
     root: ContainerVisual,
     x: Sprung,
@@ -110,7 +110,7 @@ impl PlacedMap {
         leaving.add(from, self.root.cast()?, mover)
     }
 
-    /// As `Tiles::drawn`, from the start of the workspaces.
+    /// As `Tiles::drawn`, from the start of the section.
     pub fn drawn(&self) -> impl Iterator<Item = (&str, Area, f32)> {
         let x = self.x.target();
         let drawn = self.tiles.drawn();

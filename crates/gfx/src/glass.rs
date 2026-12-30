@@ -92,6 +92,8 @@ impl Island {
         material: Material,
         outline: Shape,
     ) -> Result<()> {
+        let mut shape_width = 0.0;
+        self.shape.TryGetScalar(h!("Width"), &mut shape_width)?;
         let compositor = &mover.compositor;
         let (root, shape, height) = (&self.root, &self.shape, self.height);
         let mut clothes: Vec<Visual> = Vec::new();
@@ -112,7 +114,16 @@ impl Island {
         // What a painted outline needs at the least, with its curves at both ends.
         // Its ends keep their size, also without curves: stretched, the rim there would lie over all of the island.
         let end = radius.max(line + 1.0);
-        let least = 2.0 * end + 2.0;
+        // A pointed one is painted at its own width, as stretching would move the point.
+        let (least, inset) = match outline.point {
+            Some(_) => (shape_width, 0.0),
+            None => (2.0 * end + 2.0, end),
+        };
+        let (above, below) = match outline.point {
+            Some(point) if point.below => (0.0, point.tall.ceil()),
+            Some(point) => (point.tall.ceil(), 0.0),
+            None => (0.0, 0.0),
+        };
         if glass {
             let spread = painter.px(SHADOW);
             let around = spread + flare;
@@ -129,7 +140,10 @@ impl Island {
                 painter,
                 least + 2.0 * around,
                 tall,
-                end + around,
+                match inset {
+                    0.0 => 0.0,
+                    inset => inset + around,
+                },
                 |canvas| canvas.shadow(&outline, (around, spread), (least, height), spread, 0.22),
             )?)?;
             follow(&shadow.cast()?, 2.0 * around)?;
@@ -141,7 +155,13 @@ impl Island {
         body.SetBackfaceVisibility(CompositionBackfaceVisibility::Inherit)?;
         follow(&body.cast()?, 0.0)?;
         clothes.push(body.cast()?);
-        let body = if outline.is_plain() {
+        let body = if outline.point.is_some() {
+            let points = outline.points(shape_width, height, 0.0);
+            let path = path(&painter.path(&points, true)?)?;
+            let geometry = compositor.CreatePathGeometryWithPath(&path)?;
+            body.SetClip(&compositor.CreateGeometricClipWithGeometry(&geometry)?)?;
+            body
+        } else if outline.is_plain() {
             let [left, right] = outline.curves.map(|curved| {
                 let radius = if curved { radius } else { 0.0 };
                 Vector2 {
@@ -186,10 +206,13 @@ impl Island {
             let layer = compositor.CreateSpriteVisual()?;
             layer.SetOffset(Vector3 {
                 X: -flare,
-                Y: 0.0,
+                Y: -above,
                 Z: 0.0,
             })?;
-            layer.SetSize(Vector2 { X: 0.0, Y: height })?;
+            layer.SetSize(Vector2 {
+                X: 0.0,
+                Y: height + above + below,
+            })?;
             layer.SetBrush(brush)?;
             follow(&layer.cast()?, 2.0 * flare)?;
             body.Children()?.InsertAtTop(&layer)?;
@@ -229,10 +252,13 @@ impl Island {
         body.Children()?.InsertAtTop(&self.content)?;
         if glass {
             let side = least + 2.0 * flare;
-            let rim = nine(compositor, painter, side, height, end + flare, |canvas| {
+            let side = if inset == 0.0 { least } else { side };
+            let inset = if inset == 0.0 { 0.0 } else { inset + flare };
+            let tall = height + above + below;
+            let rim = nine(compositor, painter, side, tall, inset, |canvas| {
                 let size = (least, height);
                 let white = Rgb(0xffffff);
-                canvas.shape_rim(&outline, (flare, 0.0), size, line, white, (0.42, 0.12))
+                canvas.shape_rim(&outline, (flare, above), size, line, white, (0.42, 0.12))
             })?;
             layer(&rim)?;
         }
@@ -245,6 +271,22 @@ impl Island {
         }
         self.curves = outline.curves;
         Ok(())
+    }
+
+    /// Another size at once, in another material made for it, while what's in it stays.
+    pub fn resize(
+        &mut self,
+        mover: &Mover,
+        painter: &Painter,
+        material: Material,
+        (width, height): (f32, f32),
+        outline: Shape,
+    ) -> Result<()> {
+        self.height = height;
+        self.root.SetSize(Vector2 { X: 0.0, Y: height })?;
+        self.content.SetSize(Vector2 { X: 0.0, Y: height })?;
+        self.width.jump(width, mover)?;
+        self.dress(mover, painter, material, outline)
     }
 
     /// Sends it there on springs.

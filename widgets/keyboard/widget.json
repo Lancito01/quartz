@@ -1,0 +1,16 @@
+{
+  "title": "Keyboard layout",
+  "icon": [
+    ["box", 2, 5.5, 22, 18.5, 2.5],
+    ["line", 6, 9.5, 6.1, 9.5],
+    ["line", 10, 9.5, 10.1, 9.5],
+    ["line", 14, 9.5, 14.1, 9.5],
+    ["line", 18, 9.5, 18.1, 9.5],
+    ["line", 8, 14.5, 16, 14.5]
+  ],
+  "after": "weather",
+  "givesWay": "disk",
+  "options": {
+    "rows": [{ "pick": "format", "of": [["language", "EN"], ["layout", "en-US"]], "label": "Format" }]
+  }
+}

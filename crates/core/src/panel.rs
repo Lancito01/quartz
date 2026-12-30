@@ -1,11 +1,11 @@
 //! Where everything in the settings window goes, in pixels at 100% scaling.
 
 use crate::arrangement::Side;
-use crate::form::{self, Control, Group, Lines, PAGES, Row, UPDATE};
-use crate::hidden::{everywhere, seen, seen_sides, unfinished};
+use crate::form::{self, Control, Group, Lines, Row, UPDATE, pages};
+use crate::hidden::{everywhere, seen, seen_sides};
 use crate::settings::{Arrangement, Item, Settings};
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
@@ -134,17 +134,17 @@ pub fn layout(
     };
     // As wide as the longest name needs, so that the dock stays the same.
     let named = |label: &str| TAB_ICON + TAB_GAP + measure(label, TEXT, true).ceil();
-    let widest = PAGES
+    let widest = pages()
         .iter()
         .map(|page| named(page.label))
         .fold(0.0, f32::max)
         + 2.0 * TAB_PAD;
     let small = TAB_ICON + 2.0 * TAB_PAD;
-    let others = (PAGES.len() - 1) as f32;
+    let others = (pages().len() - 1) as f32;
     let width = widest + others * (small + BETWEEN) + 2.0 * AROUND;
     all.dock = Rect::new(((WIDTH - width) / 2.0).round(), 0.0, width, DOCK);
     let mut x = all.dock.x + AROUND;
-    for (index, tab) in PAGES.iter().enumerate() {
+    for (index, tab) in pages().iter().enumerate() {
         let width = if index == page { widest } else { small };
         all.tabs.push(Rect::new(x, 6.0, width, 36.0));
         all.icons.push(if index == page {
@@ -156,7 +156,7 @@ pub fn layout(
     }
 
     let mut y = 2.0;
-    let groups = std::iter::once(&UPDATE).chain(PAGES[page].groups);
+    let groups = std::iter::once(&UPDATE).chain(pages()[page].groups);
     for Group { title, item, rows } in groups {
         let has = |control: Control| !options(&control).is_empty();
         let is_there = |row: &&Row| {
@@ -171,7 +171,7 @@ pub fn layout(
                 }
         };
         let rows: Vec<_> = rows.iter().filter(is_there).collect();
-        if rows.is_empty() || item.is_some_and(|item| item != picked || unfinished(item)) {
+        if rows.is_empty() || item.is_some_and(|item| item != picked) {
             continue;
         }
         if let [row] = rows[..]
@@ -244,7 +244,7 @@ pub fn map(arrangement: &Arrangement, hidden: &[Item], wall: Rect) -> MapPlaces 
     // as parts are hidden and shown. That's with all of them at one side, and room for a first group at the other two.
     let most = count as f32 + 2.0;
     let free = wall.width - 2.0 * SIDES - most * 2.0 * around - (most - 1.0) * between;
-    let parts = Item::ALL.len() as f32;
+    let parts = Item::all().len() as f32;
     let part = ((free - 2.0 * least) / parts).floor().min(PART);
     let empty = ((free - parts * part) / 2.0).clamp(least, PART);
     let wide = |items: &Vec<Item>| items.len() as f32 * part + 2.0 * around;
@@ -286,6 +286,17 @@ pub fn map(arrangement: &Arrangement, hidden: &[Item], wall: Rect) -> MapPlaces 
         }
     }
     places
+}
+
+/// How far in from its place the circle of a part is drawn and lit: on a crowded map they stand closer together than a
+/// place is wide, and two circles next to each other would overlap.
+pub fn inset(parts: &[Rect]) -> f32 {
+    let steps = parts
+        .windows(2)
+        .map(|two| two[1].x - two[0].x)
+        .filter(|step| *step > 0.0);
+    let step = steps.fold(f32::MAX, f32::min);
+    ((PART - step + 1.0) / 2.0).clamp(0.0, PART / 2.0)
 }
 
 /// What can be dragged on the picture of the bar.
@@ -827,8 +838,17 @@ impl Layout {
 
 #[cfg(test)]
 mod tests {
+    fn volume() -> crate::settings::Item {
+        crate::settings::Item::named("volume").expect("it's built in")
+    }
+
+    use crate::settings::test_items::{battery, clock, disk, media, workspaces};
+    fn network() -> crate::settings::Item {
+        crate::settings::Item::named("network").expect("it's built in")
+    }
+
     use super::*;
-    use crate::arrangement::{MOST_GROUPS, Part, Side};
+    use crate::arrangement::{Part, Side, most_groups};
     use crate::presets::PALETTES;
 
     fn names(control: &Control) -> Vec<String> {
@@ -853,7 +873,7 @@ mod tests {
     }
 
     fn page(index: usize, settings: &Settings) -> Layout {
-        part(index, Item::Media, settings)
+        part(index, media(), settings)
     }
 
     fn part(index: usize, picked: Item, settings: &Settings) -> Layout {
@@ -871,7 +891,7 @@ mod tests {
         let keys = Settings::read(r#"{"keys":{"mute":"Ctrl+Alt+Shift+Win+NumMultiply"}}"#).0;
         let spread = r#"{"bar":{"groupPlacement":"spread"},"arrangement":{"middle":null}}"#;
         let spread = Settings::read(spread).0;
-        (0..PAGES.len())
+        (0..pages().len())
             .flat_map(|i| {
                 [
                     page(i, &Settings::default()),
@@ -880,7 +900,7 @@ mod tests {
                     page(i, &spread),
                 ]
             })
-            .chain(Item::ALL.iter().map(|item| part(1, *item, &glass)))
+            .chain(Item::all().iter().map(|item| part(1, *item, &glass)))
             .collect()
     }
 
@@ -936,7 +956,7 @@ mod tests {
                     let rect = layout.rect(target).unwrap();
                     let scroll = layout.reveal(rect, 0.0, HEIGHT);
                     // Groups are under the parts on them, but for the line at their end.
-                    let shown = Item::ALL.len() - Settings::default().hidden().len();
+                    let shown = Item::all().len() - Settings::default().hidden().len();
                     let y = match target {
                         Target::Option(_, option)
                             if place.row.control == Control::Map && option >= shown =>
@@ -969,7 +989,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            paths(Item::Clock),
+            paths(clock()),
             [
                 "arrangement",
                 "hidden.sections",
@@ -997,8 +1017,8 @@ mod tests {
                 "home.keepGoing"
             ]
         );
-        for item in Item::ALL {
-            assert_eq!(paths(*item).len() > 2, !unfinished(*item), "{item:?}");
+        for item in Item::all().iter().copied() {
+            assert!(paths(item).len() > 2, "{item:?}");
         }
     }
 
@@ -1021,17 +1041,16 @@ mod tests {
 
     #[test]
     fn a_joined_pair_is_dropped_everywhere_but_apart() {
-        use Item::*;
-        let pair = [Clock, Media];
+        let pair = [clock(), media()];
         let start = Arrangement::default();
-        let hidden = [Disk, Tray];
+        let hidden = [disk(), Item::named("tray").unwrap()];
         let is_whole = |one: &Arrangement| {
             let groups = seen(one, &hidden);
             groups
                 .iter()
                 .any(|group| group.windows(2).any(|two| two == pair))
         };
-        for held in [Held::Pair(pair), Held::Part(Volume), Held::Group(1)] {
+        for held in [Held::Pair(pair), Held::Part(volume()), Held::Group(1)] {
             let drops = Drops::new(&start, &hidden, held, Some(pair), WALL);
             let mut there: Vec<Arrangement> = Vec::new();
             for x in 0..WALL.width as i32 {
@@ -1063,18 +1082,18 @@ mod tests {
     /// All kinds of numbers of groups, with one section in each and the rest in the first, one in the middle or the last.
     fn many() -> Vec<Arrangement> {
         let mut all = Vec::new();
-        for left in 0..=MOST_GROUPS {
-            for center in [0, 1, 3, MOST_GROUPS] {
+        for left in 0..=most_groups() {
+            for center in [0, 1, 3, most_groups()] {
                 for right in [0, 2, 4] {
                     let total = left + center + right;
-                    if !(1..=MOST_GROUPS).contains(&total) {
+                    if !(1..=most_groups()).contains(&total) {
                         continue;
                     }
                     for rest in [0, total / 2, total - 1] {
-                        let mut items = Item::ALL.iter().copied();
+                        let mut items = Item::all().iter().copied();
                         let mut groups = (0..total).map(|number| {
                             let more = if number == rest {
-                                MOST_GROUPS - total
+                                most_groups() - total
                             } else {
                                 0
                             };
@@ -1095,43 +1114,47 @@ mod tests {
 
     #[test]
     fn parts_of_the_bar_go_where_they_are_dragged() {
-        use Item::*;
         let start = Arrangement::default();
         let part = |from: &Arrangement, item, x| drag(from, Held::Part(item), x);
         // Before one of two, and after it.
-        let media = part_at(&start, Media);
+        let music = part_at(&start, media());
         assert_eq!(
-            part(&start, Battery, media - 8.0).groups()[1],
-            [Clock, Battery, Media]
+            part(&start, battery(), music - 8.0).groups()[1],
+            [clock(), battery(), media()]
         );
         // At a side without a group it starts one.
-        let left = part(&start, Battery, 0.0);
+        let left = part(&start, battery(), 0.0);
         assert_eq!(
             (left.counts(), &left.left.0[0][..]),
-            ([1, 3, 0], &[Battery][..])
+            ([1, 3, 0], &[battery()][..])
         );
-        let right = part(&start, Battery, 600.0);
+        let right = part(&start, battery(), 600.0);
         assert_eq!(
             (right.counts(), &right.right.0[0][..]),
-            ([0, 3, 1], &[Battery][..])
+            ([0, 3, 1], &[battery()][..])
         );
         // Between two groups as well, and beside the outer one.
         let places = map(&start, &[], WALL).groups;
-        let between = part(&start, Battery, (places[0].end() + places[1].x) / 2.0);
+        let between = part(&start, battery(), (places[0].end() + places[1].x) / 2.0);
         assert_eq!(between.counts(), [0, 4, 0]);
-        assert_eq!(between.groups()[1], [Battery]);
-        let beside = part(&start, Battery, places[0].x - 8.0);
+        assert_eq!(between.groups()[1], [battery()]);
+        let beside = part(&start, battery(), places[0].x - 8.0);
         assert_eq!(beside.counts(), [0, 4, 0]);
-        assert_eq!(beside.groups()[0], [Battery]);
+        assert_eq!(beside.groups()[0], [battery()]);
         // A group that nothing is left of goes.
-        let joined = part(&start, Workspaces, media);
+        let joined = part(&start, workspaces(), music);
         assert_eq!((joined.counts(), joined.groups()[0].len()), ([0, 2, 0], 3));
     }
 
     #[test]
     fn a_part_can_go_everywhere_and_has_room_to() {
         for start in many() {
-            for item in [Item::ALL[0], Item::Media, Item::Disk, Item::Power] {
+            for item in [
+                Item::all()[0],
+                media(),
+                disk(),
+                Item::named("power").unwrap(),
+            ] {
                 let drops = Drops::new(&start, &[], Held::Part(item), None, WALL);
                 // Each place once, in order: in each group, and in one of its own around all of them.
                 let wanted = start.with_everywhere(item);
@@ -1143,7 +1166,9 @@ mod tests {
                 let mut room = vec![0; wanted.len()];
                 (0..WALL.width as u32).for_each(|x| room[drops.at(x as f32)] += 1);
                 let least = room.iter().min().unwrap();
-                let enough = if start.total() <= 5 { 10 } else { 5 };
+                // At least a quarter of its share, however many sections there come to be.
+                let share = WALL.width as usize / wanted.len();
+                let enough = (share / 4).min(10);
                 assert!(*least >= enough, "{least} {item:?} {start:?}");
                 // Nothing moves by itself.
                 assert_eq!(drag(&start, Held::Part(item), part_at(&start, item)), start);
@@ -1164,36 +1189,35 @@ mod tests {
 
     #[test]
     fn hidden_parts_are_not_on_the_map_and_keep_their_places() {
-        use Item::*;
         let start = Arrangement::default();
-        let hidden = [Clock, Media, Network];
+        let hidden = [clock(), media(), network()];
         let places = map(&start, &hidden, WALL);
-        assert_eq!(places.parts.len(), Item::ALL.len() - hidden.len());
+        assert_eq!(places.parts.len(), Item::all().len() - hidden.len());
         // A group with only hidden ones isn't there either.
         assert_eq!(places.groups.len(), 2);
         let on = |held, hidden: &[Item], x| dragged(&start, hidden, Held::Part(held), x).0;
         // One that's shown again goes where it's dropped, past what still isn't seen.
-        let others = [Media, Network];
+        let others = [media(), network()];
         let order = seen(&start, &hidden)[1].clone();
         let at = |item| {
             let before = seen(&start, &hidden).concat();
             places.parts[before.iter().position(|other| *other == item).unwrap()].x
         };
-        let there = on(Clock, &others, at(order[1]) + 20.0);
+        let there = on(clock(), &others, at(order[1]) + 20.0);
         let groups = seen(&there, &others);
         let now = groups.last().unwrap();
         assert!(
-            now.contains(&Clock) && now.len() == order.len() + 1,
+            now.contains(&clock()) && now.len() == order.len() + 1,
             "{now:?}"
         );
         let mut all = there.groups().concat();
-        all.retain(|item| *item != Clock);
+        all.retain(|item| *item != clock());
         let mut before = start.groups().concat();
-        before.retain(|item| *item != Clock);
+        before.retain(|item| *item != clock());
         assert_eq!(all, before);
         // Where it was, nothing changes.
         let back = map(&start, &others, WALL).groups[1];
-        assert_eq!(on(Clock, &others, back.x + back.width / 2.0), start);
+        assert_eq!(on(clock(), &others, back.x + back.width / 2.0), start);
     }
 
     #[test]
@@ -1209,12 +1233,12 @@ mod tests {
         let places = map(&start, &[], WALL).groups;
         let past = dragged(&start, &[], Held::Group(0), places[1].end());
         assert_eq!((past.0.counts(), past.1), ([0, 3, 0], Held::Group(1)));
-        assert_eq!(past.0.groups()[1], [Item::Workspaces]);
+        assert_eq!(past.0.groups()[1], [workspaces()]);
         // Those that are counted are the ones that are seen.
-        let hidden = [Item::Workspaces];
+        let hidden = [workspaces()];
         let to = dragged(&start, &hidden, Held::Group(0), 600.0);
         assert_eq!((to.0.counts(), to.1), ([0, 2, 1], Held::Group(1)));
-        assert_eq!(to.0.right.0, [[Item::Clock, Item::Media]]);
+        assert_eq!(to.0.right.0, [[clock(), media()]]);
     }
 
     #[test]
@@ -1227,7 +1251,7 @@ mod tests {
                 empty,
             } = map(&start, &[], WALL);
             assert_eq!(groups.len(), start.total());
-            assert_eq!(parts.len(), Item::ALL.len());
+            assert_eq!(parts.len(), Item::all().len());
             assert_eq!(
                 empty.map(|side| side.is_some()),
                 counts.map(|count| count == 0)
@@ -1253,9 +1277,9 @@ mod tests {
                     let there = drag(&start, Held::Group(number), middle);
                     assert_eq!(there, start.group_moved(number, side, 0));
                 }
-                let there = drag(&start, Held::Part(Item::Clock), middle);
+                let there = drag(&start, Held::Part(clock()), middle);
                 let part = [&there.left, &there.middle, &there.right][side as usize];
-                assert_eq!(part.0, [[Item::Clock]], "{counts:?} {side:?}");
+                assert_eq!(part.0, [[clock()]], "{counts:?} {side:?}");
             }
         }
     }
@@ -1279,7 +1303,7 @@ mod tests {
     #[test]
     fn only_a_key_that_is_set_can_be_cleared() {
         let settings = Settings::read(r#"{"keys":{"mute":"F9"}}"#).0;
-        let keys = PAGES.iter().position(|page| page.id == "keys").unwrap();
+        let keys = pages().iter().position(|page| page.id == "keys").unwrap();
         for place in &page(keys, &settings).rows {
             assert_eq!(place.row.control, Control::Key);
             let count = if place.row.path == "keys.mute" { 2 } else { 1 };
@@ -1294,9 +1318,9 @@ mod tests {
             Control::Lines(Lines::Update) => vec!["Quartz 0.1.9 is out.".to_owned()],
             _ => names(control),
         };
-        for index in 0..PAGES.len() {
+        for index in 0..pages().len() {
             let wide = |text: &str, size: f32, _| text.chars().count() as f32 * size * 0.56;
-            let with = layout(index, Item::Media, &settings, &wide, &news);
+            let with = layout(index, media(), &settings, &wide, &news);
             let without = page(index, &settings);
             let paths: Vec<_> = with.rows.iter().map(|place| place.row.path).collect();
             assert_eq!(paths[..2], ["update.lines", "update.apply"]);

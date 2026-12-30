@@ -261,21 +261,6 @@ impl Workspace {
     pub fn focus_command(&self) -> Option<String> {
         is_plain(&self.name).then(|| format!("command focus --workspace {}", self.name))
     }
-
-    /// Which of its windows show in `slots` places, as neosoft picks them: the first ones, with a place left for how many
-    /// more there are. The one with the focus is always among them.
-    pub fn shown_windows(&self, slots: usize) -> Vec<usize> {
-        let count = self.windows.len();
-        if count <= slots {
-            return (0..count).collect();
-        }
-        let mut shown: Vec<_> = (0..slots.saturating_sub(1)).collect();
-        let focused = self.windows.iter().position(|window| window.has_focus);
-        if let Some((last, focused)) = shown.last_mut().zip(focused) {
-            *last = focused.max(*last);
-        }
-        shown
-    }
 }
 
 /// A set of keys that's on until it's turned off.
@@ -312,6 +297,27 @@ pub struct Monitor {
     pub height: f64,
     #[serde(rename = "children")]
     pub workspaces: Vec<Workspace>,
+}
+
+/// All that's known of GlazeWM, for what shows it.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Desk {
+    /// Without it there's nothing of the rest.
+    pub connected: bool,
+    pub monitors: Vec<Monitor>,
+    /// Those that are on.
+    pub modes: Vec<Mode>,
+    /// Whether it leaves windows alone.
+    pub paused: bool,
+}
+
+impl Desk {
+    /// The monitor of this name, and its number from the left, from 1.
+    pub fn on(&self, name: &str) -> Option<(usize, &Monitor)> {
+        let mut all = self.monitors.iter().enumerate();
+        let found = all.find(|(_, monitor)| monitor.device_name.eq_ignore_ascii_case(name))?;
+        Some((found.0 + 1, found.1))
+    }
 }
 
 /// What an event says beyond that something changed.
@@ -592,30 +598,5 @@ mod tests {
         assert_eq!(workspace.focus_command(), None);
         workspace.name = "--next".into();
         assert_eq!(workspace.focus_command(), None);
-    }
-
-    #[test]
-    fn a_few_windows_stand_for_many() {
-        let with = |count: usize, focused: Option<usize>| Workspace {
-            id: String::new(),
-            name: "1".into(),
-            display_name: None,
-            is_displayed: true,
-            has_focus: true,
-            windows: (0..count)
-                .map(|index| Window {
-                    id: index.to_string(),
-                    handle: 0,
-                    has_focus: Some(index) == focused,
-                })
-                .collect(),
-            ..Workspace::default()
-        };
-        assert_eq!(with(4, None).shown_windows(4), [0, 1, 2, 3]);
-        assert_eq!(with(5, None).shown_windows(4), [0, 1, 2]);
-        assert_eq!(with(5, Some(1)).shown_windows(4), [0, 1, 2]);
-        assert_eq!(with(9, Some(7)).shown_windows(4), [0, 1, 7]);
-        assert_eq!(with(9, Some(7)).shown_windows(100).len(), 9);
-        assert!(with(0, None).shown_windows(4).is_empty());
     }
 }

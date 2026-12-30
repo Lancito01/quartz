@@ -138,7 +138,7 @@ impl Panel {
             };
             drag.over = Some(match drag.held {
                 Held::Part(item) if away(item) => Over::Hidden,
-                // The clock is always there, so it goes back, and so does what's joined with it.
+                // Some are always there. One of those goes back, and so does what's joined with it.
                 Held::Part(_) | Held::Pair(_) if hidden.whole.contains(x, y) => Over::Nowhere,
                 held => {
                     let middle = x - drag.grab.0 + drag.width / 2.0;
@@ -205,10 +205,16 @@ impl Panel {
             (Some(Over::Hidden), _) if !was_hidden => {
                 return Ok(path.map(|path| Ask::Set(path, json!(false))));
             }
+            // One that can't work stays where it is.
+            (Some(Over::Bar(_)), _)
+                if was_hidden && path.is_some_and(|path| self.shown.why_not(path).is_some()) =>
+            {
+                self.show_map()?
+            }
             (Some(Over::Bar(_)), _) if was_hidden => {
                 let moved = to.map(|to| ("arrangement", json!(to)));
                 let again = match drag.held {
-                    Held::Part(item) => json!(Settings::show_again(item)),
+                    Held::Part(_) => json!(true),
                     Held::Pair(_) | Held::Group(_) => Value::Null,
                 };
                 let shows = path.map(|path| (path, again));
@@ -366,6 +372,9 @@ impl Panel {
     /// Puts a hidden part back on the bar, where it was.
     pub(super) fn unhide(&self, item: Item) -> Option<Ask> {
         let (path, _) = self.shown.settings.show_of(item)?;
-        Some(Ask::Set(path, json!(Settings::show_again(item))))
+        self.shown
+            .why_not(path)
+            .is_none()
+            .then(|| Ask::Set(path, json!(true)))
     }
 }

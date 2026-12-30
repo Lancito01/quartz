@@ -79,7 +79,7 @@ impl Meter {
             },
             memory: if wanted.memory { memory() } else { 0 },
             disk: wanted.disk.as_deref().map_or(0, disk),
-            battery: battery().filter(|_| wanted.battery),
+            battery: wanted.battery.then(battery).flatten(),
             network: if wanted.network {
                 self.network()
             } else {

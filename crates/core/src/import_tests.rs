@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     color::Rgb,
-    settings::{AdaptiveBy, Progress, Skin},
+    settings::{AdaptiveBy, Skin},
 };
 
 fn none(_: &str) -> bool {
@@ -28,20 +28,20 @@ fn left(plan: &Plan, path: &str) -> bool {
 
 #[test]
 fn a_wave_stays_the_one_it_was() {
-    let taken = |text: &str| Settings::read(text).0.media.progress;
+    let taken = |text: &str| json!(Settings::read(text).0)["media"]["progress"].clone();
     // Quartz's own toggle was the bars.
-    assert_eq!(taken(r#"{"media":{"progressWave":true}}"#), Progress::Bars);
-    assert_eq!(taken(r#"{"media":{"progressWave":false}}"#), Progress::Line);
+    assert_eq!(taken(r#"{"media":{"progressWave":true}}"#), "bars");
+    assert_eq!(taken(r#"{"media":{"progressWave":false}}"#), "line");
     let edited = Settings::edit(
         r#"{"media":{"progressWave":true}}"#,
         "media.equalizer",
         false.into(),
     );
-    assert_eq!(taken(&edited.unwrap()), Progress::Bars);
+    assert_eq!(taken(&edited.unwrap()), "bars");
     // neosoft's was what flows.
     let file = br#"{"version":2,"media":{"progressWave":true}}"#;
     let plan = plan(file, "{}", &|_| true).unwrap();
-    assert_eq!(taken(&plan.text), Progress::Wave, "{:?}", plan.left_out);
+    assert_eq!(taken(&plan.text), "wave", "{:?}", plan.left_out);
 }
 
 #[test]
@@ -136,14 +136,15 @@ fn every_setting_of_the_same_name_is_taken() {
     let (plan, settings) = taken(&document.to_string());
     assert_eq!(plan.left_out, Vec::<String>::new());
     assert_eq!(plan.from, "neosoft (version 3)");
-    let known = |path: &str| !unfinished_setting(path);
-    for (path, given) in given.iter().filter(|(path, _)| known(path)) {
+    for (path, given) in &given {
         let now = value(&settings, path);
         if *path == "theme.preset" {
             // Not used there while it's adaptive, and here it's the palette of the dark one.
             assert_eq!(now, "material");
         } else if let Some(number) = given.as_f64() {
             assert_eq!(now.as_f64(), Some(number), "{path}");
+        } else if path.starts_with("sections.") && *given == "auto" {
+            assert_eq!(now, true, "{path}");
         } else if !path.starts_with("tiling.") || !given.is_object() {
             assert_eq!(now, *given, "{path}");
         }
@@ -157,15 +158,11 @@ fn every_setting_of_the_same_name_is_taken() {
     );
     // Said as the settings say it.
     for (all, line) in [
-        (
-            &plan.takes_over,
-            "Tray > Show: stands in for Windows' own tray",
-        ),
-        (&plan.changes, "Tray > Show: Never → If it fits"),
+        (&plan.takes_over, "Tray: stands in for Windows' own tray"),
+        (&plan.changes, "Tray: Hidden → On the bar"),
         (&plan.changes, "Color palette > Palette: tau → material"),
     ] {
-        let there = !line.starts_with("Tray") || TRAY_READY;
-        assert_eq!(all.iter().any(|one| one == line), there, "{line}: {all:#?}");
+        assert!(all.iter().any(|one| one == line), "{line}: {all:#?}");
     }
 }
 
@@ -199,11 +196,7 @@ fn what_is_written_another_way_is_turned_into_ours() {
     assert_eq!(value(&settings, "glass.backdrop"), "wallpaper");
     assert_eq!(
         value(&settings, "bar.primaryMonitorOnly"),
-        if TRAY_READY {
-            json!(["network", "power", "tray"])
-        } else {
-            json!(["network", "power"])
-        }
+        json!(["network", "power", "tray"])
     );
     assert_eq!(value(&settings, "bar.pinToCenter"), "power");
     assert_eq!(
@@ -215,7 +208,7 @@ fn what_is_written_another_way_is_turned_into_ours() {
     assert_eq!(theme.accent, Rgb(0xff00ff));
     assert_eq!(theme.cpu, theme.ws[1]);
     assert_eq!(theme.bg_focused, (Rgb(0), 0.3));
-    assert_eq!(value(&settings, "sections.network"), "auto");
+    assert_eq!(value(&settings, "sections.network"), true);
     assert!(left(&plan, "sections.network"));
     assert_eq!(value(&settings, "workspaces.showLayout"), false);
     assert!(settings.bar.click_through);
@@ -300,8 +293,8 @@ fn a_file_of_the_first_version_is_upgraded() {
         ("clock.showSeconds", json!(true)),
         // On by default then: nobody chose it.
         ("autoTiling", json!(false)),
-        ("sections.power", json!("auto")),
-        ("sections.memory", json!("auto")),
+        ("sections.power", json!(true)),
+        ("sections.memory", json!(true)),
         ("sections.cpu", json!(false)),
         ("sections.battery", json!(false)),
         ("sections.network", json!(false)),
@@ -319,7 +312,7 @@ fn a_file_of_the_first_version_is_upgraded() {
 fn the_equalizer_style_of_the_second_version_becomes_a_switch() {
     let (_, settings) = taken(r#"{"version":2,"media":{"style":"equalizer","equalizer":false}}"#);
     assert_eq!(value(&settings, "media.style"), "modern");
-    assert!(settings.media.equalizer);
+    assert_eq!(value(&settings, "media.equalizer"), true);
     let newer = plan(
         br#"{"version":9,"theme":{"preset":"nord"},"new":1}"#,
         "{}",
@@ -335,7 +328,31 @@ fn the_groups_go_where_neosoft_had_them() {
         let groups = settings.arrangement.groups();
         groups
             .iter()
-            .map(|group| json!(group).to_string().replace('"', ""))
+            // Sections neosoft didn't have may be anywhere.
+            .map(|group| {
+                let theirs = |item: &&Item| {
+                    [
+                        "clock",
+                        "workspaces",
+                        "media",
+                        "weather",
+                        "keyboard",
+                        "power",
+                        "limits",
+                        "network",
+                        "volume",
+                        "cpu",
+                        "memory",
+                        "disk",
+                        "battery",
+                        "tray",
+                    ]
+                    .contains(&item.name())
+                        || **item == Item::Gear
+                };
+                let group: Vec<_> = group.iter().filter(theirs).collect();
+                json!(group).to_string().replace('"', "")
+            })
             .collect::<Vec<_>>()
     };
     let (_, settings) = taken(
@@ -437,7 +454,8 @@ fn it_says_what_hiding_the_workspaces_takes_along() {
     };
     let hidden = lines("false");
     assert!(hidden.len() == 1 && hidden[0].ends_with("the click-through icon goes with them"));
-    assert!(!lines("\"auto\"")[0].contains("click-through"));
+    // As it is by itself.
+    assert!(lines("\"auto\"").is_empty());
 }
 
 /// `QUARTZ_IMPORT_CHECK=<file>` tries a real file. Only counts are printed.

@@ -181,7 +181,6 @@ fn icons_and_bars_are_painted() {
         Icon::Headphones,
         Icon::Screen,
         Icon::Plug,
-        Icon::Workspaces,
         Icon::Clock,
         Icon::Music,
         Icon::Drop,

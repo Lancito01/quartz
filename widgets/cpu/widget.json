@@ -1,0 +1,23 @@
+{
+  "title": "CPU",
+  "heading": "Processor",
+  "flyout": "Processor",
+  "icon": [
+    ["box", 5, 5, 19, 19, 2.5],
+    ["box", 9.5, 9.5, 14.5, 14.5, 0.5],
+    ["line", 9, 2, 9, 5],
+    ["line", 15, 2, 15, 5],
+    ["line", 9, 19, 9, 22],
+    ["line", 15, 19, 15, 22],
+    ["line", 2, 9, 5, 9],
+    ["line", 2, 15, 5, 15],
+    ["line", 19, 9, 22, 9],
+    ["line", 19, 15, 22, 15]
+  ],
+  "after": "network",
+  "givesWay": "memory",
+  "onBar": true,
+  "options": {
+    "rows": [{ "number": "highUsage", "label": "Warn from", "usual": 80, "min": 0, "max": 100, "step": 5, "unit": "points" }]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "title": "Tray",
+  "flyout": "Tray",
+  "icon": [
+    ["line", 3.5, 13, 6.5, 5.5, 17.5, 5.5, 20.5, 13, 20.5, 18.5, 3.5, 18.5, 3.5, 13],
+    ["line", 3.5, 13, 8.5, 13, 10, 15.5, 14, 15.5, 15.5, 13, 20.5, 13]
+  ],
+  "after": "keyboard",
+  "givesWay": "layout",
+  "icons": true,
+  "wasThere": true,
+  "takes": "stands in for Windows' own tray",
+  "confirm": {
+    "title": "Show the tray?",
+    "text": "This takes over a part of Windows: Quartz stands in for its tray and passes everything on, so the tray on the taskbar goes on as it was. Every program is asked once to say again which icons it has. Turning this off, or quitting Quartz, ends it.",
+    "yes": "Show",
+    "no": "Leave off"
+  },
+  "options": {
+    "rows": [
+      {
+        "toggle": "invertIcons",
+        "label": "Invert the icons",
+        "note": "For black ones on a dark bar, or white ones on a light one"
+      },
+      { "list": "pinned", "label": "Pinned icons" },
+      { "list": "order", "label": "Order of the icons" }
+    ]
+  }
+}

@@ -68,9 +68,12 @@ impl Panel {
 
     /// What to say now, and about which place on the page.
     pub(super) fn said(&self) -> Option<(String, Rect)> {
-        if self.offers_join && self.drag.is_none() && self.question.is_none() {
-            let text = "Right-click the clock or the music to join them";
-            return Some((text.into(), self.part_on_map(Item::Media)?));
+        if self.offers_join
+            && self.drag.is_none()
+            && self.question.is_none()
+            && let Some(pair) = self.shown.settings.unjoined()
+        {
+            return Some((pair.offer(), self.part_on_map(pair.by)?));
         }
         let target = self
             .hover
@@ -83,6 +86,15 @@ impl Panel {
         let rewind = place.row.path == "colour.hex" && self.shown.is_own();
         if rewind && matches!(target, Target::Option(_, 1)) {
             return Some(("Reset to default".into(), place.options[1]));
+        }
+        let settings = &self.shown.settings;
+        // What's to be said of a part's being on the bar at all is said on the part, also in the box.
+        let about = |item: Item| self.shown.hint(settings.show_of(item)?.0);
+        if place.row.control == Control::Hidden {
+            let (Held::Part(item), rect) = self.on_the_map(Some(target))? else {
+                return None;
+            };
+            return Some((about(item)?.text.clone(), rect));
         }
         if place.row.control != Control::Map {
             let hint = self.shown.hint(place.row.path)?;
@@ -103,19 +115,8 @@ impl Panel {
         if let Some((_, why)) = self.shown.idle.iter().find(|(other, _)| *other == item) {
             lines.push(format!("{}: {why}", form::item_name(item)));
         }
-        let settings = &self.shown.settings;
-        if [Item::Clock, Item::Media].contains(&item) && settings.can_join() {
-            let other = if item == Item::Clock {
-                "music"
-            } else {
-                "clock"
-            };
-            lines.push(if settings.media.join_clock {
-                format!("Right-click to separate it from the {other}")
-            } else {
-                format!("Right-click to join it with the {other}")
-            });
-        }
+        lines.extend(about(item).map(|hint| hint.text.clone()));
+        lines.extend(settings.pair_of(item).map(|pair| pair.hint(item)));
         (!lines.is_empty()).then(|| (lines.join("\n"), rect))
     }
 

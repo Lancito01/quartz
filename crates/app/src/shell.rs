@@ -1,21 +1,21 @@
 //! The windows, and the loop that ties everything together. Window procedures only write down what happened, so nothing
 //! changes the state halfway through another change.
 
-mod agenda;
-mod capture;
+mod dropped;
 mod flyouts;
 mod hints;
-pub mod home;
-mod limits;
-mod power;
-mod system;
+mod icons;
+mod remote;
+mod startup;
 mod tiling;
-mod tray;
 mod update;
+mod widgets;
+mod writes;
 
+use crate::pace;
 use crate::{
     access::{self, Access},
-    bar::{APPEAR, State, clock_text},
+    bar::{APPEAR, State},
     dialog::{self, Chosen},
     feeler::Feeler,
     files::Files,
@@ -29,53 +29,38 @@ use crate::{
     tip::{CLASS as TIP, Tip},
     typing,
 };
-use crate::{pace, parts::Pictures};
-use flyouts::{Dates, Opening};
+use flyouts::Opening;
 use quartz_core::{
     flyout::Kind,
     form::{Action, STARTUP},
-    glaze::{self, Monitor},
-    graph::History,
+    glaze::Desk,
     import,
     keys::{Combo, Shortcut, problems},
     layout::Hit,
-    media::Players,
     merge,
-    network::Reading,
-    power::{Action as PowerAction, Power},
-    settings::{
-        AdaptiveBy, Animations, Backdrop, Edge, HoverFade, Item, LimitCount, NetworkUnits,
-        Settings, Show, Skin, TemperatureUnit,
-    },
-    sound::{Device, Sound},
+    settings::{AdaptiveBy, Backdrop, Edge, HoverFade, Item, Settings, Skin},
     space::depth,
-    tray::wire::Click,
-    weather::{Whereabouts, temperature},
+    tabs::Tabs,
+    track::Track,
+    widget::{Click, Face},
 };
 use quartz_gfx::{moves::Mover, paint::Painter};
 use quartz_platform::{
-    audio::{Audio, Heights},
     behind::{Behind, Shade, Spot},
     clock,
-    devices::Devices,
     glaze::{Glaze, Update, Where},
     icons::{Icon, Icons, Of},
-    keyboard,
-    load::{self, Load, Meter, Wanted},
-    media::{Command, Media, Playing},
-    network::Watch,
-    sessions::{Player, Sessions},
+    load,
     space::{self, Space},
     stir::Stir,
-    volume::{Level, Volume},
-    weather::{Forecast, Weather},
 };
+use quartz_widget::{Input as Told, Request};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashSet, VecDeque},
     rc::Rc,
-    sync::{Mutex, PoisonError, mpsc},
+    sync::{Arc, Mutex, PoisonError, mpsc},
     time::{Duration, Instant},
 };
 use windows::{
@@ -114,7 +99,6 @@ pub const SHOW: PCWSTR = w!("Quartz.Bar");
 /// Something is waiting to be handled.
 const WAKE: u32 = WM_APP + 1;
 
-const CLOCK: usize = 1;
 const CLEAN: usize = 2;
 const CLEAN_EVERY: Duration = Duration::from_millis(400);
 const WIND: usize = 3;
@@ -136,15 +120,12 @@ const SAID_FOR: u32 = 5000;
 /// The pointer is on the bar for more than passing over it.
 const STAY: usize = 10;
 const STAY_FOR: u32 = 120;
-/// Which keyboard layout someone changed to has to be asked for too.
-const LAYOUT: usize = 11;
-const LAYOUT_EVERY: u32 = 500;
 /// How long a window manager may take to notice a new window.
 const SETTLES: Duration = Duration::from_millis(1500);
 /// The player has gone on far enough to see it.
 const PROGRESS: usize = 12;
 
-// 13 to 15 are those of `flyouts`, 16 is that of `power`, 17 that of `limits`, and 18 that of `home`.
+// 13 to 15 are those of `flyouts` and 18 that of `widgets`.
 
 /// What other processes can ask, as the number of a `WM_COPYDATA`.
 const ASK_STATUS: usize = 0;
@@ -152,7 +133,8 @@ const ASK_SETTINGS: usize = 1;
 const ASK_SHOW: usize = 2;
 const ASK_HIDE: usize = 3;
 /// With what was typed for it, in UTF-8.
-const ASK_TIMER: usize = 4;
+/// The name of a widget and, on the next line, what it's to do.
+const ASK_WIDGET: usize = 4;
 /// More than anyone types.
 const ASKED_MOST: u32 = 1000;
 
@@ -164,7 +146,6 @@ const UNDO: usize = 50;
 
 enum Event {
     Glaze(Update),
-    Playing(Option<Playing>),
     Icon(Of, Icon),
     /// It got light or dark behind some islands.
     Shades(Vec<Shade>),
@@ -172,40 +153,34 @@ enum Event {
     PanelShade(Vec<Shade>),
     /// Something moved near the bar.
     Stirred,
-    Heights(Heights),
-    Volume(Option<Level>),
-    Devices(Vec<Device>),
-    /// What the adapters are like, with readings from before that a test makes up.
-    Network(Reading, Vec<Reading>),
-    /// Of this section's flyout.
-    System(Item, Box<quartz_core::system::Reading>, Vec<[f64; 2]>),
-    Disks(Vec<quartz_core::system::Disk>),
-    Agenda(quartz_platform::agenda::Agenda),
-    Capture(Vec<quartz_core::capture::User>),
-    Players(Vec<Player>),
-    /// What came of locking, restarting and so on.
-    Power(PowerAction, crate::power::Outcome),
     /// Something has moved the settings window that has only just opened.
     Moved,
-    Weather(Weather),
-    Limits(quartz_platform::limits::Known),
+    /// What a widget's thread posted.
+    Widget(Item, quartz_widget::News),
+    Asked(Item, quartz_widget::Request),
+    Pretended(String),
+    /// From a process of the widgets that were dropped in.
+    Hosted(remote::Heard),
+    /// The folder of those has other files in it.
+    Dropped,
+    /// One of its files has been read.
+    Looked(dropped::Looked),
     /// There's a newer version, and it was got or not.
     Release(quartz_core::update::Release),
     Update(std::result::Result<std::path::PathBuf, String>),
     /// The PC slept.
     Woke,
-    /// The file with the timers and the list may be another.
-    HomeWritten,
-    /// Someone wants a timer, with this for its time and name.
-    StartTimer(String),
-    /// A mouse button went down there, while the panel is open.
+    /// The file with what this one keeps may be another.
+    Kept(Item),
+    /// Someone wants this of a widget.
+    Command(String),
+    /// A mouse button went down there, while a flyout is open that hasn't the focus.
     Outside(POINT),
     Settings(String),
     /// On the bar whose window it came to.
     Pointer(Pointer),
     /// Where the pointer is along the screen while clicks go through, if it's on the bar with this input window.
     Felt(isize, Option<i32>),
-    Tray(quartz_platform::tray::Told),
     /// One of our keys, by its number.
     Hotkey(i32),
     Show(bool),
@@ -387,7 +362,7 @@ extern "system" fn main_proc(
                     Some(ASK_SETTINGS) => Event::Open,
                     Some(ASK_SHOW) => Event::Show(true),
                     Some(ASK_HIDE) => Event::Show(false),
-                    Some(ASK_TIMER) => Event::StartTimer(typed()),
+                    Some(ASK_WIDGET) => Event::Command(typed()),
                     _ => Event::Status,
                 },
             );
@@ -634,13 +609,14 @@ pub fn answers(pid: u32) -> bool {
     })
 }
 
-/// Asks the running bar for something, with a text that says more.
-fn ask_with(what: usize, text: &str) -> std::result::Result<(), String> {
+/// Has a widget of the running bar do what was typed for it.
+pub fn command(name: &str, typed: &str) -> std::result::Result<(), String> {
     let window = running().ok_or("Quartz isn't running")?;
+    let text = format!("{name}\n{typed}");
     if text.len() > ASKED_MOST as usize {
         return Err("That's too long".into());
     }
-    send_asked(window, what, text);
+    send_asked(window, ASK_WIDGET, &text);
     Ok(())
 }
 
@@ -717,6 +693,8 @@ struct App {
     fonts: Rc<[String]>,
     /// A dialog for a file is open, and the file it gave waits for a yes, with what's said about it.
     choosing: bool,
+    /// What couldn't be done just now, which the settings say.
+    refused: Option<String>,
     importing: Option<(Vec<u8>, Vec<(String, bool)>)>,
     unsaved: bool,
     /// Older versions of the file, and what was changed last and when, so that one drag is one step.
@@ -732,23 +710,15 @@ struct App {
     flyouts: Vec<Flyout>,
     /// The one that will open, and what goes on them.
     opening: Option<Opening>,
-    /// The date and the month shown, while the calendar is there.
-    dates: Option<Dates>,
-    diary: agenda::Diary,
-    capture: capture::Used,
+    writes: writes::Writes,
     /// When what has faded out was last taken away, and whether a timer will do it again.
     cleaned: Instant,
     cleaning: bool,
     /// Where the settings window opened.
     home: Option<Screen>,
     logo: Option<Logo>,
-    devices: Option<Devices>,
-    sound: Sound,
-    sessions: Option<Sessions>,
-    players: Players,
-    covers: Pictures,
     state: State,
-    monitors: Vec<Monitor>,
+    desk: Arc<Desk>,
     /// One for each monitor that has a bar, the main one first. None at all while no monitor is on.
     strips: Vec<Strip>,
     /// Monitors came, went or changed.
@@ -759,10 +729,8 @@ struct App {
     may_tile: bool,
     /// The share of the master window while its slider is dragged on the flyout.
     master_dragged: Option<f32>,
-    connected: bool,
     /// Whether this GlazeWM can say when a window is resized, once it has answered.
     sizes: Option<bool>,
-    media: Media,
     /// Only there while the bars keep their space for themselves, and what they want of it.
     space: Option<Space>,
     spaces: Vec<space::Wanted>,
@@ -770,31 +738,18 @@ struct App {
     icons: Option<Icons>,
     icon_size: u32,
     asked: HashSet<Of>,
-    audio: Audio,
-    volume: Volume,
-    meter: Meter,
-    wanted: Wanted,
-    /// What has gone over the network lately, and while its flyout is there, who reads and what was found.
-    traffic: History,
-    network: Option<Watch>,
-    reading: Option<Reading>,
-    /// The processor's and the memory's use lately, and while a flyout of the system is there, what it shows.
-    busy: [History; 2],
-    system: Vec<system::Source>,
-    power: Power,
-    /// Only there once the weather was wanted, with where it was last told to look.
-    forecast: Option<Forecast>,
-    looked: Option<Whereabouts>,
-    /// Where that is, or why it isn't known.
-    place: Option<std::result::Result<String, String>>,
-    plans: limits::Plans,
+    /// The widgets that read something on the timer.
+    polling: Vec<Item>,
+    widgets: widgets::Widgets,
+    dropped: dropped::Dropped,
     updates: update::Updates,
-    at_home: home::AtHome,
-    tray: tray::Tray,
-    /// Whether the keyboard layout is asked for.
-    asking: bool,
-    /// The app whose sound the bars follow.
-    followed: Option<String>,
+    startup: startup::Known,
+    /// When the first of them has something else to show or do.
+    due: Option<Instant>,
+    /// How often what the widgets show was something else.
+    faces: u64,
+    /// Whether pictures of widgets came or went, which the bar has to be looked at for.
+    recounted: bool,
     /// Only there with the adaptive theme, and what it was last asked to look at.
     behind: Option<Behind>,
     /// Tells when to look anew at what's behind the glass, and over what.
@@ -806,12 +761,13 @@ struct App {
     panel_light: Option<f32>,
     window: HWND,
     wheel: i32,
-    heights: u64,
     /// Hidden by a key or a command, until it's asked for again.
     hidden: bool,
     /// What's said beside the bar of a monitor, and whether it goes by itself instead of with the pointer.
     tip: Option<(String, Tip)>,
     announcing: bool,
+    /// What a widget had to say last.
+    said: Option<String>,
     hotkeys: Hotkeys,
     /// The game that waits for the pointer to leave the bar this window is of, and one that can't.
     waiting: Option<(HWND, Waiting)>,
@@ -864,68 +820,22 @@ pub fn run() -> Result<()> {
             unsafe { _ = PostMessageW(Some(HWND(wakes as *mut _)), WAKE, WPARAM(0), LPARAM(0)) };
         }
     };
-    let sender = |make: fn(String) -> Option<Event>| {
-        let (send, files) = (send.clone(), files.clone());
-        move |text: String| match make(text.clone()) {
-            Some(event) => send(event),
-            None => files.log(&text),
-        }
-    };
-    let log = || sender(|_| None);
     let again = send.clone();
     let glaze = Glaze::start(Where::from_env(), {
         let send = send.clone();
         move |update| send(Event::Glaze(update))
     });
-    let media = Media::start(
-        {
-            let send = send.clone();
-            // With a pretended one, the real ones don't count.
-            let real = std::env::var_os("QUARTZ_PLAYING").is_none();
-            move |playing| {
-                if real {
-                    send(Event::Playing(playing))
-                }
-            }
-        },
-        log(),
-    );
-    let audio = Audio::start(
-        {
-            let send = send.clone();
-            move |heights| send(Event::Heights(heights))
-        },
-        log(),
-    );
-    let volume = Volume::start(
-        {
-            let send = send.clone();
-            move |level| send(Event::Volume(level))
-        },
-        log(),
-    );
     let written = send.clone();
-    files.watch(sender(|text| Some(Event::Settings(text))), move || {
-        written(Event::HomeWritten)
-    });
+    let (read_anew, dropped) = (send.clone(), send.clone());
+    files.watch(
+        move |text| read_anew(Event::Settings(text)),
+        move |item| written(Event::Kept(item)),
+        move || dropped(Event::Dropped),
+    );
 
     let mut app = App {
-        state: State {
-            clock: clock::text(settings.clock.show_seconds, settings.clock.use24h),
-            playing: flyouts::stand_in_players()
-                .into_iter()
-                .next()
-                .map(|one| one.playing),
-            load: {
-                let mut load = Load {
-                    battery: load::battery(),
-                    ..Load::default()
-                };
-                system::pretend(&mut load);
-                load
-            },
-            ..State::default()
-        },
+        refused: None,
+        state: State::default(),
         files,
         settings,
         written: text.clone(),
@@ -945,52 +855,32 @@ pub fn run() -> Result<()> {
         panel: None,
         flyouts: Vec::new(),
         opening: None,
-        dates: None,
-        diary: agenda::Diary::default(),
-        capture: capture::Used::default(),
+        writes: Default::default(),
         cleaned: Instant::now(),
         cleaning: false,
         home: None,
         logo: None,
-        devices: None,
-        sound: Sound::default(),
-        sessions: None,
-        players: Players::default(),
-        covers: Pictures::default(),
-        monitors: Vec::new(),
+        desk: Arc::default(),
         strips: Vec::new(),
         moved: false,
         glaze,
         tiled: None,
         may_tile: true,
         master_dragged: None,
-        connected: false,
         sizes: None,
-        media,
         space: None,
         spaces: Vec::new(),
         icons: None,
         icon_size: 0,
         asked: HashSet::new(),
-        audio,
-        volume,
-        meter: Meter::default(),
-        wanted: Wanted::default(),
-        traffic: History::default(),
-        busy: Default::default(),
-        system: Vec::new(),
-        power: Power::default(),
-        network: None,
-        reading: None,
-        forecast: None,
-        looked: None,
-        place: None,
-        plans: limits::Plans::default(),
+        polling: Vec::new(),
+        widgets: Vec::new(),
+        dropped: Default::default(),
         updates: update::Updates::default(),
-        at_home: home::AtHome::default(),
-        tray: tray::Tray::default(),
-        asking: false,
-        followed: None,
+        startup: startup::Known::default(),
+        due: None,
+        faces: 0,
+        recounted: false,
         behind: None,
         stir: None,
         spots: Default::default(),
@@ -999,10 +889,10 @@ pub fn run() -> Result<()> {
         panel_light: None,
         window,
         wheel: 0,
-        heights: 0,
         hidden: false,
         tip: None,
         announcing: false,
+        said: None,
         hotkeys: Hotkeys::new(window),
         waiting: None,
         impatient: None,
@@ -1012,12 +902,11 @@ pub fn run() -> Result<()> {
     };
     app.take_font();
     app.state.through = app.settings.bar.click_through;
-    app.set_clock();
-    app.read_layout();
     app.arrange()?;
-    app.go_on_tray();
-    app.start_home();
-    app.go_on_home();
+    app.make_widgets();
+    _ = std::fs::create_dir_all(app.files.widgets());
+    app.find_widgets();
+    app.take_font();
     app.refresh()?;
     unsafe { SetTimer(Some(window), WIND, 50 * 60 * 1000, None) };
     app.behave();
@@ -1220,11 +1109,15 @@ impl App {
         if let Some((from, input)) = carried {
             return pace::timed("carry", || self.flyout_input(from, input));
         }
-        let (mut changed, mut heights) = (false, None);
+        let (mut changed, mut heights) = (false, Vec::new());
         for (from, event) in events {
             let at = self.strips.iter().position(|strip| strip.input == from);
             match event {
-                Event::Heights(next) => heights = Some(next),
+                // Many times a second, so nothing else is looked at for these, and only the last of each count.
+                Event::Asked(item, Request::Heights(next)) => {
+                    heights.retain(|one: &(Item, _)| one.0 != item);
+                    heights.push((item, next));
+                }
                 Event::Stirred => {
                     for strip in &self.strips {
                         strip.freshen();
@@ -1259,28 +1152,35 @@ impl App {
                 }
                 Event::Glaze(Update::ClickThrough) => self.perform(Shortcut::ClickThrough),
                 Event::Glaze(Update::Modes(modes)) => {
-                    self.state.modes = modes;
+                    Arc::make_mut(&mut self.desk).modes = modes;
+                    self.tell_desk();
                     changed = true;
                 }
                 Event::Glaze(Update::Paused(paused)) => {
-                    changed |= paused != self.state.paused;
-                    self.state.paused = paused;
+                    if paused != self.desk.paused {
+                        Arc::make_mut(&mut self.desk).paused = paused;
+                        self.tell_desk();
+                        changed = true;
+                    }
                 }
                 Event::Glaze(Update::Note(text)) => self.files.log(&text),
                 Event::Glaze(Update::Sizes(known)) => self.sizes = Some(known),
                 Event::Glaze(update) => {
-                    self.connected = matches!(update, Update::Monitors(_));
-                    self.monitors = match update {
-                        Update::Monitors(monitors) => monitors,
+                    self.desk = Arc::new(match update {
+                        Update::Monitors(monitors) => Desk {
+                            connected: true,
+                            monitors,
+                            modes: self.desk.modes.clone(),
+                            paused: self.desk.paused,
+                        },
                         Update::Gone(error) => {
                             self.files.log(&format!("glazewm: {error}"));
-                            (self.state.modes, self.state.paused) = (Vec::new(), false);
                             self.sizes = None;
-                            Vec::new()
+                            Desk::default()
                         }
                         _ => continue,
-                    };
-                    changed |= self.pick_workspaces();
+                    });
+                    changed |= self.tell_desk();
                     if let Some(behind) = &self.behind {
                         behind.stir();
                     }
@@ -1312,10 +1212,6 @@ impl App {
                     unsafe { _ = KillTimer(Some(self.window), STAY) };
                     self.hold();
                 }
-                Event::Volume(volume) => {
-                    self.state.volume = volume;
-                    changed = true;
-                }
                 Event::Icon(of, icon) => {
                     if self.asked.contains(&of) {
                         self.state.icons.insert(of, icon);
@@ -1323,18 +1219,28 @@ impl App {
                     }
                 }
                 Event::Timer(PROGRESS) => {
-                    for strip in &mut self.strips {
-                        strip.bar.advance(Item::Media, &self.state, &strip.here)?;
+                    for item in self.tracks().map(|one| one.0).collect::<Vec<_>>() {
+                        for strip in &mut self.strips {
+                            strip.bar.advance(item, &self.state, &strip.here)?;
+                        }
                     }
                     self.pace();
                 }
-                Event::Weather(weather) => {
-                    self.state.weather = weather.reading;
-                    self.place = weather.place;
+                Event::Widget(item, news) => changed |= self.take_news(item, news),
+                Event::Looked(looked) => {
+                    self.take_looked(looked);
+                    self.take_font();
+                    self.look_at_widgets();
                     changed = true;
                 }
-                Event::Limits(known) => {
-                    self.take_limits(known);
+                Event::Hosted(heard) => changed |= self.heard(heard),
+                Event::Dropped => {
+                    self.find_widgets();
+                    self.take_font();
+                    changed = true;
+                }
+                Event::Timer(dropped::WATCH) => {
+                    self.end_hung();
                     changed = true;
                 }
                 Event::Release(release) => {
@@ -1342,33 +1248,25 @@ impl App {
                     changed = true;
                 }
                 Event::Update(got) => self.take_update(got),
-                Event::Timer(limits::TURN) => {
-                    self.limits_turn(false);
-                    changed = true;
+                Event::Timer(widgets::NEXT) => changed |= self.widgets_due()?,
+                Event::Kept(item) => {
+                    self.tell_icon(item, Told::Kept);
+                    changed |= self.count_widgets();
                 }
-                Event::Timer(home::NEXT) => changed |= self.home_turn()?,
-                Event::HomeWritten => changed |= self.home_written(),
-                Event::StartTimer(typed) => {
-                    self.start_timer(&typed);
-                    changed = true;
-                }
-                Event::Outside(at) => self.home_outside(at)?,
-                Event::Woke => {
-                    self.look_home();
-                    self.go_on_power(true);
-                    self.limits_turn(true);
-                    self.calendars_woke();
-                    changed = true;
-                    if let Some(forecast) = &self.forecast {
-                        forecast.woke();
+                Event::Command(text) => {
+                    let (name, does) = text.split_once('\n').unwrap_or_default();
+                    if let Some(item) = Item::named(name) {
+                        self.widget_input(item, Told::Command(does));
                     }
-                }
-                Event::Timer(LAYOUT) => changed |= self.read_layout(),
-                Event::Timer(LOAD) => changed |= self.measure(),
-                Event::Playing(playing) => {
-                    self.state.playing = playing;
                     changed = true;
                 }
+                Event::Outside(at) => self.clicked_outside(at)?,
+                Event::Woke => {
+                    self.forgive_dropped();
+                    changed = true;
+                    self.wake_widgets();
+                }
+                Event::Timer(LOAD) => changed |= self.measure(),
                 // What's in the window counts until it's written.
                 Event::Settings(text) if text != self.written && !self.unsaved => {
                     self.written.clone_from(&text);
@@ -1407,16 +1305,6 @@ impl App {
                     }
                 }
                 Event::Dialog(chosen) => self.chosen(chosen)?,
-                Event::Tray(told) => changed |= self.take_tray(told),
-                Event::Devices(devices) => {
-                    // They can still come after what wanted them has closed.
-                    if self.devices.is_some() {
-                        self.sound.take(devices, self.mover.now());
-                    }
-                }
-                Event::Timer(flyouts::HELD) => unsafe {
-                    _ = KillTimer(Some(self.window), flyouts::HELD);
-                },
                 Event::Flyout(input) => {
                     self.flyout_input(from, input)?;
                     changed = true;
@@ -1426,37 +1314,9 @@ impl App {
                         self.put_panel(&screen, true)?;
                     }
                 }
-                Event::Network(reading, past) => {
-                    self.take_network(reading, past);
-                    changed = true;
-                }
-                Event::System(of, reading, past) => {
-                    self.take_system(of, *reading, past);
-                    changed = true;
-                }
-                Event::Agenda(agenda) => {
-                    self.take_agenda(agenda);
-                    changed = true;
-                }
-                Event::Capture(users) => {
-                    self.take_capture(users);
-                    changed = true;
-                }
-                Event::Disks(all) => {
-                    self.take_disks(all);
-                    changed = true;
-                }
-                Event::Players(players) => {
-                    if self.sessions.is_some() {
-                        self.take_players(players);
-                    }
-                }
-                Event::Timer(power::COMING) => {
-                    self.go_on_power(false);
-                    changed = true;
-                }
-                Event::Power(action, outcome) => {
-                    self.power_done(action, outcome);
+                Event::Pretended(what) => _ = self.pretend(&what),
+                Event::Asked(item, request) => {
+                    self.widget_asked(item, request);
                     changed = true;
                 }
                 Event::Timer(flyouts::TICK) => {}
@@ -1476,11 +1336,10 @@ impl App {
                         changed |= self.point(at, pointer);
                     }
                 }
-                Event::Timer(CLOCK) => changed |= self.set_clock(),
                 Event::Time => {
-                    changed |= self.look_home();
-                    self.limits_turn(false);
-                    changed |= self.set_clock();
+                    let before = self.faces;
+                    self.tell_widgets(|| Told::TimeChanged);
+                    changed |= before != self.faces;
                 }
                 Event::Timer(WIND) => {
                     for strip in &mut self.strips {
@@ -1491,41 +1350,28 @@ impl App {
             }
         }
         changed |= pace::timed("behave", || self.behave());
-        if self.whereabouts().is_none() && self.place.is_some() {
-            (self.state.weather, self.place) = (None, None);
-            changed = true;
-        }
-        changed |= self.count_limits();
-        // It has a place on the bar only once it's known.
-        if self.state.keyboard.is_empty() {
-            changed |= self.read_layout();
-        }
         self.show_panel()?;
         let since = self.built.elapsed().as_millis() as u32;
         if self.stale && since < APPLY_EVERY {
             unsafe { SetTimer(Some(self.window), APPLY, APPLY_EVERY - since, None) };
         } else if self.stale {
             (self.stale, self.built) = (false, Instant::now());
-            self.set_clock();
             self.arrange()?;
             changed = true;
         } else if std::mem::take(&mut self.moved) {
             self.arrange()?;
             changed = true;
         }
-        changed |= self.go_on_tray();
-        changed |= self.go_on_home();
-        changed |= self.say_capture();
+        changed |= std::mem::take(&mut self.recounted);
         if changed {
             self.refresh()?;
             // It says which parts have a place on the bar now.
             self.show_panel()?;
         }
         pace::timed("dress", || self.dress(None))?;
-        if let Some(heights) = heights {
-            self.heights += 1;
+        for (item, heights) in heights {
             for strip in &self.strips {
-                strip.bar.heights(heights)?;
+                strip.bar.heights(item, heights)?;
             }
         }
         pace::timed("after", || self.after())
@@ -1581,7 +1427,7 @@ impl App {
         for strip in &mut self.strips {
             strip.built = self.built;
         }
-        self.pick_workspaces();
+        self.pick_faces();
         Ok(())
     }
 
@@ -1610,6 +1456,7 @@ impl App {
         let changed = through != self.state.through;
         if changed {
             self.state.through = through;
+            self.pick_faces();
             (self.tip, self.announcing) = (None, false);
         }
         let feel = through && !self.hidden && self.settings.bar.hover_fade != HoverFade::Off;
@@ -1640,7 +1487,7 @@ impl App {
 
     /// GlazeWM's own keys only matter while it runs.
     fn key_problems(&self) -> Vec<(Shortcut, String)> {
-        let glazewm: &[_] = if self.connected {
+        let glazewm: &[_] = if self.desk.connected {
             &self.hotkeys.glazewm
         } else {
             &[]
@@ -1673,7 +1520,8 @@ impl App {
         self.keep_fresh();
         self.reserve();
         self.show_flyouts()?;
-        self.tell_ends();
+        self.say_owed();
+        self.wait_for_widgets();
 
         // What a click does can change under the pointer, by that very click.
         if self.tip.is_some() && !self.announcing {
@@ -1838,12 +1686,11 @@ impl App {
         self.hidden = hidden;
         (self.tip, self.announcing) = (None, false);
         self.close_flyout(true)?;
-        unsafe {
-            if hidden {
-                SetTimer(Some(self.window), HIDE, (APPEAR * 1000.0) as u32 + 30, None);
-            } else {
-                self.set_clock();
-            }
+        if hidden {
+            unsafe { SetTimer(Some(self.window), HIDE, (APPEAR * 1000.0) as u32 + 30, None) };
+        } else {
+            // It comes with what there is by now.
+            self.look_at_widgets();
         }
         for strip in &self.strips {
             if !hidden {
@@ -1861,15 +1708,6 @@ impl App {
         }
         self.tip = None;
         Ok(())
-    }
-
-    /// The window whose icon that is.
-    fn window_of<'a>(&self, strip: &'a Strip, hit: Hit) -> Option<&'a glaze::Window> {
-        let Hit::Window(place) = hit else {
-            return None;
-        };
-        let index = *strip.bar.shown_windows(&strip.here).get(place)?;
-        strip.here.shown()?.windows.get(index)
     }
 
     /// Has a borderless game wait while the pointer is on the bar, if that's wanted.
@@ -1900,35 +1738,6 @@ impl App {
 
     /// Does what a key is for. Clicks go here too.
     fn perform(&mut self, shortcut: Shortcut) {
-        let sound = !matches!(
-            shortcut,
-            Shortcut::ClickThrough
-                | Shortcut::ToggleBar
-                | Shortcut::MoveBar
-                | Shortcut::OpenSettings
-                | Shortcut::OpenVolume
-                | Shortcut::OpenPlayer
-                | Shortcut::OpenCalendar
-                | Shortcut::OpenNetwork
-                | Shortcut::OpenSystem
-                | Shortcut::OpenPower
-                | Shortcut::OpenLimits
-                | Shortcut::OpenTray
-                | Shortcut::OpenTiling
-                | Shortcut::AutoTiling
-                | Shortcut::NextLayout
-                | Shortcut::PreviousLayout
-                | Shortcut::ResetLayout
-                | Shortcut::ToggleTimer
-                | Shortcut::ToggleFocus
-        );
-        if sound && self.pretend(shortcut.path()) {
-            if let (Shortcut::Mute, Some(level)) = (shortcut, &mut self.state.volume) {
-                level.muted = !level.muted;
-            }
-            return;
-        }
-        let step = self.settings.volume.scroll_step;
         match shortcut {
             Shortcut::ClickThrough => {
                 let on = !self.settings.bar.click_through;
@@ -1943,41 +1752,41 @@ impl App {
                 self.set("bar.direction", json!(other));
             }
             Shortcut::OpenSettings => note(self.window, Event::Open),
-            Shortcut::OpenVolume
-            | Shortcut::OpenPlayer
-            | Shortcut::OpenCalendar
-            | Shortcut::OpenNetwork
-            | Shortcut::OpenSystem
-            | Shortcut::OpenPower
-            | Shortcut::OpenLimits
-            | Shortcut::OpenTray
-            | Shortcut::OpenTiling => {
-                let kind = match shortcut {
-                    Shortcut::OpenVolume => Kind::Volume,
-                    Shortcut::OpenCalendar => Kind::Home,
-                    Shortcut::OpenNetwork => Kind::Network,
-                    Shortcut::OpenSystem => Kind::System(Item::Cpu),
-                    Shortcut::OpenPower => Kind::Power,
-                    Shortcut::OpenLimits => Kind::Limits,
-                    Shortcut::OpenTray => Kind::Tray,
-                    Shortcut::OpenTiling => Kind::Tiling,
-                    _ => Kind::Media,
-                };
-                if let Some(at) = self.near_pointer() {
-                    self.try_flyout(|app| app.toggle_flyout(app.flyout_of(kind, at), at, true));
-                }
-            }
-            Shortcut::ToggleTimer | Shortcut::ToggleFocus => self.home_shortcut(shortcut),
+            Shortcut::OpenVolume => self.open_of("volume"),
+            Shortcut::OpenPlayer => self.open_of("media"),
+            Shortcut::OpenCalendar => self.open_of("clock"),
+            Shortcut::OpenNetwork => self.open_of("network"),
+            Shortcut::OpenSystem => self.open_of("cpu"),
+            Shortcut::OpenPower => self.open_of("power"),
+            Shortcut::OpenLimits => self.open_of("limits"),
+            Shortcut::OpenTray => self.open_of("tray"),
+            Shortcut::OpenTiling => self.open_by_key(Kind::Tiling),
+            Shortcut::ToggleTimer => self.key_of("clock", "timer"),
+            Shortcut::ToggleFocus => self.key_of("clock", "focus"),
             Shortcut::AutoTiling => self.set("autoTiling", json!(!self.settings.auto_tiling)),
             Shortcut::NextLayout => self.switch_layout(self.focused_workspace(), 1),
             Shortcut::PreviousLayout => self.switch_layout(self.focused_workspace(), -1),
             Shortcut::ResetLayout => self.reset_layout(self.focused_workspace()),
-            Shortcut::Mute => self.volume.toggle_mute(),
-            Shortcut::VolumeUp => self.volume.step(step),
-            Shortcut::VolumeDown => self.volume.step(-step),
-            Shortcut::PlayPause => self.media.send(Command::Toggle),
-            Shortcut::Next => self.media.send(Command::Next),
-            Shortcut::Previous => self.media.send(Command::Previous),
+            Shortcut::Mute => self.key_of("volume", "mute"),
+            Shortcut::VolumeUp => self.key_of("volume", "up"),
+            Shortcut::VolumeDown => self.key_of("volume", "down"),
+            Shortcut::PlayPause => self.key_of("media", "toggle"),
+            Shortcut::Next => self.key_of("media", "next"),
+            Shortcut::Previous => self.key_of("media", "previous"),
+        }
+    }
+
+    /// What a key opens or closes, near the pointer.
+    fn open_by_key(&mut self, kind: Kind) {
+        if let Some(at) = self.near_pointer() {
+            self.try_flyout(|app| app.toggle_flyout(app.flyout_of(kind, at), at, true));
+        }
+    }
+
+    /// The same for a built-in widget.
+    fn open_of(&mut self, name: &str) {
+        if let Some(item) = Item::named(name) {
+            self.open_by_key(Kind::Widget(item));
         }
     }
 
@@ -2000,6 +1809,10 @@ impl App {
             for strip in &mut self.strips {
                 strip.bar.keep(&self.settings);
             }
+            // Their faces follow their settings before the bar is shown again.
+            let before = self.faces;
+            self.look_at_widgets();
+            self.recounted |= before != self.faces;
         }
         self.take_font();
     }
@@ -2016,10 +1829,12 @@ impl App {
                 self.mistakes.push(missing);
             }
         }
-        let said = match self.settings.bar.warnings {
+        let mut said = match self.settings.bar.warnings {
             true => self.mistakes.clone(),
             false => Vec::new(),
         };
+        // A widget that waits can't be turned off with them.
+        said.extend(self.widget_troubles());
         if said != self.state.mistakes {
             self.state.mistakes = said;
             self.stale = true;
@@ -2028,7 +1843,7 @@ impl App {
 
     /// Changes several at once, as one step back.
     fn set_all(&mut self, changes: Vec<(&'static str, Value)>) {
-        self.plans.trouble = None;
+        self.refused = None;
         let changed = changes
             .into_iter()
             .try_fold(self.text.clone(), |text, (path, value)| {
@@ -2047,7 +1862,7 @@ impl App {
         if path == STARTUP {
             return self.set_startup(value == true);
         }
-        self.plans.trouble = None;
+        self.refused = None;
         match Settings::edit(&self.text, path, value) {
             Ok(text) => {
                 let going_on = self.last.is_some_and(|(last, at)| {
@@ -2099,7 +1914,10 @@ impl App {
     fn act(&mut self, action: Action) {
         self.last = None;
         match action {
-            Action::ClaudeCode => self.connect_claude_code(),
+            Action::Widget(item, id) => self.widget_input(item, Told::Button(id)),
+            Action::Allow(item, allow) => self.allow(item, allow),
+            Action::TryAgain(item) => self.try_again(item),
+            Action::ReloadWidgets => self.reload_widgets(),
             Action::OpenFile => self.open_folder(),
             Action::Quit => unsafe {
                 _ = PostMessageW(Some(self.window), WM_CLOSE, WPARAM(0), LPARAM(0))
@@ -2127,7 +1945,7 @@ impl App {
         if std::mem::replace(&mut self.choosing, true) {
             return;
         }
-        self.plans.trouble = None;
+        self.refused = None;
         let send = (self.send)();
         let done = move |chosen| send(Event::Dialog(chosen));
         let pretending = self.pretended.is_some();
@@ -2200,7 +2018,7 @@ impl App {
 
     fn trouble(&mut self, what: String) {
         self.files.log(&what);
-        self.plans.trouble = Some(what);
+        self.refused = Some(what);
     }
 
     fn open_folder(&self) {
@@ -2223,15 +2041,12 @@ impl App {
             monitors: screens::choices(),
             drives: load::drives(),
             keys: self.key_problems(),
-            lines: [("weather.place", self.about_place())]
-                .into_iter()
-                .chain(self.about_limits())
-                .collect(),
-            claude_code: self.plans.claude_code,
-            places: self.settings.tiling.places(&self.monitors),
+            lines: self.about_widgets().into_iter().collect(),
+            buttons: self.widget_buttons(),
+            places: self.settings.tiling.places(&self.desk.monitors),
             place: 0,
             tiling: self.settings.tiling.clone(),
-            trouble: self.plans.trouble.clone(),
+            trouble: self.refused.clone(),
             fonts: self.fonts.clone(),
             mistakes: self.mistakes.clone(),
             import: self
@@ -2243,7 +2058,7 @@ impl App {
             updating: self.is_updating(),
             hints: self.hints(),
             idle: self.idle(),
-            startup: self.tray.startup.is_on(),
+            startup: self.startup.state.is_on(),
             color: None,
             hsl: [0.0; 3],
             unfolded: false,
@@ -2331,8 +2146,8 @@ impl App {
         // Others may have let go of a key since, or taken one.
         self.hotkeys.retry();
         self.hotkeys.glazewm = keys::read_glazewm();
-        self.look_at_claude_code();
-        self.look_at_windows();
+        self.tell_widgets(|| Told::Settings);
+        self.look_at_startup();
         match self.painter.families() {
             Ok(all) => self.fonts = all.into(),
             Err(error) => self
@@ -2459,7 +2274,6 @@ impl App {
     /// Shows the state, and takes clicks where the islands are now.
     fn refresh(&mut self) -> Result<()> {
         if self.hidden {
-            self.follow();
             self.want();
             self.pace();
             return Ok(());
@@ -2467,8 +2281,15 @@ impl App {
         for strip in &mut self.strips {
             strip.refresh(&self.state)?;
         }
-        self.follow();
+        let faces = self.faces;
         self.want();
+        // A widget that had nothing to show until it was wanted: it has to be on the bar before it's asked again whether
+        // it is.
+        if faces != self.faces {
+            for strip in &mut self.strips {
+                strip.refresh(&self.state)?;
+            }
+        }
         self.pace();
         Ok(())
     }
@@ -2509,19 +2330,34 @@ impl App {
         }
     }
 
-    /// Wakes up again when what's shown of the player has gone on, and not at all while nothing of it is.
-    fn pace(&mut self) {
-        let shown = self
-            .strips
+    /// What widgets say is playing.
+    fn tracks(&self) -> impl Iterator<Item = (Item, &Track)> {
+        self.state
+            .widgets
             .iter()
-            .map(|strip| strip.bar.shows_progress(&strip.here));
-        let (progress, time) =
-            shown.fold((false, false), |all, one| (all.0 | one.0, all.1 | one.1));
-        let playing = self.state.playing.as_ref().filter(|p| p.playing);
-        let line = playing
-            .and_then(|playing| playing.timeline)
-            .filter(|_| progress && !self.hidden);
-        let wait = line.and_then(|line| line.next(clock::ticks(), time));
+            .filter_map(|(item, face)| match face {
+                Face::Track(track) => Some((*item, &**track)),
+                _ => None,
+            })
+    }
+
+    /// Wakes up again when what's shown of what's playing has gone on, and not at all while nothing of it is.
+    fn pace(&mut self) {
+        let next = |(item, track): (Item, &Track)| {
+            let shown = self
+                .strips
+                .iter()
+                .map(|strip| strip.bar.shows_progress(item, track, &strip.here));
+            let (progress, time) =
+                shown.fold((false, false), |all, one| (all.0 | one.0, all.1 | one.1));
+            let line = track.line.filter(|_| progress && track.playing)?;
+            line.next(clock::ticks(), time)
+        };
+        let wait = if self.hidden {
+            None
+        } else {
+            self.tracks().filter_map(next).min()
+        };
         unsafe {
             match wait {
                 Some(wait) => _ = SetTimer(Some(self.window), PROGRESS, wait, None),
@@ -2530,39 +2366,10 @@ impl App {
         }
     }
 
-    fn pick_workspaces(&mut self) -> bool {
-        let mut changed = false;
-        for strip in &mut self.strips {
-            let at = self
-                .monitors
-                .iter()
-                .position(|monitor| monitor.device_name.eq_ignore_ascii_case(&strip.screen.name));
-            strip.here.number = at.map_or(0, |at| at + 1);
-            let ours = at.map(|at| &self.monitors[at]);
-            let next = ours.map_or(&[][..], |monitor| &monitor.workspaces);
-            if next != strip.here.workspaces {
-                strip.here.workspaces = next.to_vec();
-                changed = true;
-            }
-        }
-        changed
-    }
-
     /// Whether any bar shows it.
     fn on_a_bar(&self, item: Item) -> bool {
         let mut bars = self.strips.iter().map(|strip| strip.bar.places());
         !self.hidden && bars.any(|places| places.item(item).is_some())
-    }
-
-    /// Whether the keyboard layout is another one.
-    fn read_layout(&mut self) -> bool {
-        if self.hidden || self.settings.sections.keyboard == Show::Never {
-            return false;
-        }
-        let next = keyboard::layout().filter(|next| *next != self.state.keyboard);
-        let changed = next.is_some();
-        self.state.keyboard = next.unwrap_or_else(|| std::mem::take(&mut self.state.keyboard));
-        changed
     }
 
     /// Asks for the icons that aren't known yet, and forgets those of what's gone.
@@ -2575,20 +2382,28 @@ impl App {
             self.asked.clear();
         }
         let mut wanted = HashSet::new();
-        if self.settings.workspaces.show_icons {
-            let shown = self.strips.iter().filter_map(|strip| strip.here.shown());
-            let windows = shown.flat_map(|space| &space.windows);
-            wanted.extend(windows.map(|w| Of::Window(w.id.clone(), w.handle)));
+        for strip in &self.strips {
+            for (_, face) in strip.here.all(&self.state) {
+                if let Face::Tabs(tabs) = face {
+                    wanted.extend(
+                        tabs.windows
+                            .iter()
+                            .map(|w| Of::Window(w.key.clone(), w.handle)),
+                    );
+                }
+            }
         }
-        if self.settings.media.app_icon && self.on_a_bar(Item::Media) {
-            let player = self.state.playing.as_ref();
-            wanted.extend(player.map(|playing| Of::Player(playing.app_id.clone())));
-        }
+        let shown = self.tracks().filter(|one| self.on_a_bar(one.0));
         wanted.extend(
-            self.players
-                .list
+            shown
+                .filter_map(|(_, track)| track.program.clone())
+                .map(Of::Player),
+        );
+        wanted.extend(
+            self.widgets
                 .iter()
-                .map(|player| Of::Player(player.app.clone())),
+                .flat_map(|one| one.1.programs())
+                .map(Of::Player),
         );
         for of in wanted.difference(&self.asked) {
             let icons = self.icons.get_or_insert_with(|| {
@@ -2601,143 +2416,35 @@ impl App {
         self.asked = wanted;
     }
 
-    fn whereabouts(&self) -> Option<Whereabouts> {
-        let weather = &self.settings.weather;
-        Whereabouts::of(&weather.place, weather.find_by_ip)
-            .filter(|_| self.settings.sections.weather != Show::Never)
-    }
-
-    /// Has the weather looked up only while something shows it, or would once it's known.
-    fn look_up(&mut self) {
-        let shown = !self.hidden && (self.state.weather.is_none() || self.on_a_bar(Item::Weather));
-        let wanted = self.whereabouts();
-        let wanted = wanted.filter(|_| shown);
-        if wanted == self.looked {
-            return;
-        }
-        self.looked = wanted;
-        let forecast = self.forecast.get_or_insert_with(|| {
-            let (send, log) = ((self.send)(), self.files.clone());
-            Forecast::start(
-                move |weather| send(Event::Weather(weather)),
-                move |text| log.log(&text),
-            )
-        });
-        forecast.look(self.looked.clone());
-    }
-
-    /// What to say about the place for the weather in the settings.
-    fn about_place(&self) -> (String, bool) {
-        match (&self.place, self.whereabouts()) {
-            (_, None) => ("Nothing is looked up without one".into(), false),
-            (Some(Ok(place)), _) => (place.clone(), false),
-            (Some(Err(error)), _) => (error.clone(), true),
-            (None, _) => ("Looking it up".into(), false),
-        }
-    }
-
-    /// Reads how busy the PC is only while something shows it.
+    /// Has whatever reads anything do so only while something shows it.
     fn want(&mut self) {
-        self.look_up();
-        self.look_at_calendars();
-        self.look_at_capture();
-        self.look_at_limits();
+        self.look_at_widgets();
         if !self.hidden {
             self.want_icons();
         }
-        let asking = self.on_a_bar(Item::Keyboard) && keyboard::can_change();
-        if asking != self.asking {
-            self.asking = asking;
-            unsafe {
-                if asking {
-                    SetTimer(Some(self.window), LAYOUT, LAYOUT_EVERY, None);
-                } else {
-                    _ = KillTimer(Some(self.window), LAYOUT);
-                }
-            }
-        }
-        let shown = |item| self.on_a_bar(item);
-        let wanted = Wanted {
-            processor: shown(Item::Cpu),
-            memory: shown(Item::Memory),
-            network: shown(Item::Network),
-            // One can be plugged in, and it shows only once it's known to be there.
-            battery: !self.hidden && self.settings.sections.battery != Show::Never,
-            disk: shown(Item::Disk).then(|| self.settings.disk.mount_point.clone()),
-        };
-        if wanted == self.wanted {
+        let polling = self.polling_widgets();
+        if polling == self.polling {
             return;
         }
-        self.wanted = wanted;
+        self.polling = polling;
         unsafe {
-            if self.wanted.anything() {
-                // The first readings only start the counting, so the next ones come soon.
-                self.measure();
-                SetTimer(Some(self.window), LOAD, 250, None);
-            } else {
+            if self.polling.is_empty() {
                 _ = KillTimer(Some(self.window), LOAD);
+            } else {
+                // Soon, as some only start counting when they're first wanted.
+                SetTimer(Some(self.window), LOAD, 250, None);
             }
         }
     }
 
+    /// The timer of those that read something. Whether the screen has to be looked at again.
     fn measure(&mut self) -> bool {
         // One more can come right after the last was asked for.
-        if !self.wanted.anything() {
+        if self.polling.is_empty() {
             return false;
         }
         unsafe { SetTimer(Some(self.window), LOAD, LOAD_EVERY, None) };
-        let mut load = self.meter.read(&self.wanted);
-        system::pretend(&mut load);
-        let mut changed = load != self.state.load;
-        self.state.load = load;
-        changed |= self.keep_load();
-        if self.wanted.network && flyouts::stand_in_network().is_none() {
-            let rates = [self.state.load.network.down, self.state.load.network.up];
-            self.traffic.push(self.mover.now(), rates);
-            // Its graph goes on also while nothing does.
-            changed |= self.network.is_some();
-        }
-        changed
-    }
-
-    /// Listens to the sound only while the bars follow it.
-    fn follow(&mut self) {
-        let media = &self.settings.media;
-        let wanted = media.equalizer
-            && media.live_equalizer
-            && self.settings.performance.animations != Animations::None;
-        let next = self
-            .state
-            .playing
-            .as_ref()
-            .filter(|playing| wanted && playing.playing && self.on_a_bar(Item::Media))
-            .map(|playing| playing.app_id.clone());
-        if next != self.followed {
-            self.audio.follow(next.clone());
-            self.followed = next;
-        }
-    }
-
-    fn set_clock(&mut self) -> bool {
-        let clock = &self.settings.clock;
-        let text = clock::text(clock.show_seconds, clock.use24h);
-        let wait = clock::until_next(clock.show_seconds).as_millis() as u32;
-        unsafe {
-            if self.hidden {
-                _ = KillTimer(Some(self.window), CLOCK);
-            } else {
-                SetTimer(Some(self.window), CLOCK, wait, None);
-            }
-        }
-        let mut changed = text != self.state.clock;
-        self.state.clock = text;
-        // An open calendar goes by the date, which also the time zone and the clock being set can change.
-        if let Some(dates) = &mut self.dates {
-            let today = flyouts::date();
-            changed |= dates.today != today;
-            dates.today = today;
-        }
-        changed
+        self.tick_widgets()
     }
 
     /// Something the pointer did on one of the bars.
@@ -2752,8 +2459,8 @@ impl App {
                 true
             }
             Pointer::Double(x) => match strip.hit(x) {
-                Some(Hit::Tray(pin)) => {
-                    self.click_pin(at, pin, Click::Double);
+                Some(Hit::Icon(item, pin)) => {
+                    self.click_pin(at, item, pin, Click::Double);
                     false
                 }
                 _ => self.point(at, Pointer::Press(x)),
@@ -2773,12 +2480,14 @@ impl App {
                 pressed.is_some()
             }
             Pointer::Wheel(delta) => {
+                // A widget shows what was done at once, and not when whatever it talks to answers.
+                let before = self.faces;
                 self.scroll(at, delta);
-                false
+                before != self.faces
             }
-            Pointer::Menu if matches!(strip.here.hover, Some(Hit::Tray(_))) => {
-                if let Some(Hit::Tray(pin)) = strip.here.hover {
-                    self.click_pin(at, pin, Click::Right);
+            Pointer::Menu if matches!(strip.here.hover, Some(Hit::Icon(..))) => {
+                if let Some(Hit::Icon(item, pin)) = strip.here.hover {
+                    self.click_pin(at, item, pin, Click::Right);
                 }
                 false
             }
@@ -2821,8 +2530,8 @@ impl App {
                 self.tip = None;
             }
             self.rest(false);
-            if let Some(Hit::Tray(pin)) = next {
-                self.click_pin(at, pin, Click::Hover);
+            if let Some(Hit::Icon(item, pin)) = next {
+                self.click_pin(at, item, pin, Click::Hover);
             }
         }
         changed || rests
@@ -2872,133 +2581,117 @@ impl App {
         if let Some(kind) = flyouts::opens(hit).filter(|_| !middle) {
             return self.try_flyout(|app| app.toggle_flyout(app.flyout_of(kind, at), at, false));
         }
-        let joined = self.strips[at].bar.is_joined();
         match hit {
-            Hit::Item(Item::Volume) if middle => self.perform(Shortcut::Mute),
-            Hit::Layout if middle => {
+            Hit::Map(_) if middle => {
                 let monitor = &self.strips[at].screen.name;
                 self.reset_layout(self.shown_workspace(monitor));
             }
-            Hit::Tray(pin) => {
+            Hit::Icon(item, pin) => {
                 let click = if middle { Click::Middle } else { Click::Left };
-                self.click_pin(at, pin, click);
+                self.click_pin(at, item, pin, click);
             }
-            // Anywhere on it, also on its buttons, and on the clock while they're one piece.
-            hit if middle && (hit.is_media() || hit == Hit::Item(Item::Clock) && joined) => {
-                self.perform(Shortcut::PlayPause);
-            }
-            Hit::Item(Item::Clock) if middle => self.click_pill(),
-            Hit::Item(Item::Weather) if middle => {
-                let other = match self.settings.weather.unit {
-                    TemperatureUnit::Celsius => TemperatureUnit::Fahrenheit,
-                    TemperatureUnit::Fahrenheit => TemperatureUnit::Celsius,
-                };
-                self.set("weather.unit", json!(other));
-            }
-            Hit::Item(Item::Network) if middle => {
-                let other = match self.settings.network.units {
-                    NetworkUnits::Bytes => NetworkUnits::Bits,
-                    NetworkUnits::Bits => NetworkUnits::Bytes,
-                };
-                self.set("network.units", json!(other));
-            }
-            Hit::Item(Item::Limits) if middle => {
-                let other = match self.settings.limits.count {
-                    LimitCount::Left => LimitCount::Used,
-                    LimitCount::Used => LimitCount::Left,
-                };
-                self.set("limits.count", json!(other));
+            // Anywhere on it, also on its buttons. Two that are one piece do what the one does that says they can be.
+            Hit::Item(item)
+            | Hit::Control(item, _)
+            | Hit::Tab(item, _)
+            | Hit::Note(item, _)
+            | Hit::Window(item, _)
+                if middle && item.widget().is_some() =>
+            {
+                let joined = self.strips[at]
+                    .bar
+                    .joined()
+                    .filter(|pair| pair.contains(&item));
+                let pair = joined.and_then(|pair| self.settings.pair(pair));
+                self.widget_input(pair.map_or(item, |pair| pair.by), Told::Middle);
             }
             _ if middle => {}
+            Hit::Warning if self.widgets_wait() => {
+                self.try_flyout(|app| app.toggle_flyout(Kind::Approval, at, false));
+            }
             Hit::Warning => {
                 if let Err(error) = self.show_sign() {
                     self.files.log(&format!("the settings don't open: {error}"));
                 }
             }
             Hit::Item(Item::Gear) => note(self.window, Event::Open),
-            Hit::Workspace(index) => self.focus(at, index),
-            Hit::PlayPause => self.perform(Shortcut::PlayPause),
-            Hit::Previous => self.perform(Shortcut::Previous),
-            Hit::Next => self.perform(Shortcut::Next),
-            Hit::Mode(_) | Hit::Window(_) => {
-                let strip = &self.strips[at];
-                let command = match hit {
-                    Hit::Mode(index) => {
-                        let mode = self.state.modes.get(index);
-                        mode.and_then(|mode| mode.leave_command())
-                    }
-                    _ if self.settings.workspaces.click_to_focus => {
-                        let window = self.window_of(strip, hit);
-                        window.and_then(|window| window.focus_command())
-                    }
-                    _ => None,
-                };
-                if let Some(command) = command {
-                    self.glaze.send(&command);
+            Hit::Tab(item, index) => {
+                let tab = self
+                    .tabs_at(at, item)
+                    .and_then(|tabs| Some(tabs.tabs.get(index)?.key.clone()));
+                if let Some(key) = tab {
+                    self.widget_input(item, Told::Tab(&key));
                 }
             }
-            Hit::Workspaces | Hit::Layout | Hit::Title | Hit::Item(_) => {}
+            Hit::Note(item, index) => {
+                let note = self
+                    .tabs_at(at, item)
+                    .and_then(|tabs| Some(tabs.notes.get(index)?.key.clone()));
+                if let Some(key) = note {
+                    self.widget_input(item, Told::Tab(&key));
+                }
+            }
+            Hit::Window(item, place) => {
+                let strip = &self.strips[at];
+                let window = strip.bar.window_at(item, place, &self.state, &strip.here);
+                if let Some(key) = window.map(|window| window.key.clone()) {
+                    self.widget_input(item, Told::Window(&key));
+                }
+            }
+            Hit::Control(item, which) => self.widget_input(item, Told::Control(which)),
+            Hit::Map(_) | Hit::Item(_) => {}
         }
     }
 
-    fn focus(&self, at: usize, index: usize) {
-        if let Some(command) = self.strips[at]
-            .here
-            .workspaces
-            .get(index)
-            .and_then(|workspace| workspace.focus_command())
-        {
-            self.glaze.send(&command);
-        }
+    fn tabs_at(&self, at: usize, item: Item) -> Option<&Tabs> {
+        self.strips[at].here.tabs(&self.state, item)
     }
 
-    /// Goes through this monitor's workspaces, and stops at either end.
+    /// The wheel goes to whatever has something to do with it.
     fn scroll(&mut self, at: usize, delta: i32) {
         let hover = self.strips[at].here.hover;
-        let volume = hover == Some(Hit::Item(Item::Volume));
-        let workspaces =
-            hover.is_some_and(Hit::is_workspaces) && self.settings.workspaces.scroll_to_switch;
-        let players = self.strips[at].here.on_media() && self.settings.media.scroll_sessions;
-        let tiling = hover == Some(Hit::Layout);
-        let pill = hover == Some(Hit::Item(Item::Clock)) && self.state.home.is_some();
-        if !volume && !workspaces && !players && !tiling && !pill {
+        let tiling = matches!(hover, Some(Hit::Map(_)));
+        let on = match hover {
+            Some(
+                Hit::Item(item)
+                | Hit::Control(item, _)
+                | Hit::Tab(item, _)
+                | Hit::Note(item, _)
+                | Hit::Window(item, _),
+            ) => Some(item),
+            _ => None,
+        };
+        // Of two that are one piece, what one half has nothing to do with goes to the other.
+        let joined = self.strips[at]
+            .bar
+            .joined()
+            .filter(|pair| on.is_some_and(|item| pair.contains(&item)));
+        let takes = |item: &Item| self.widget(*item).is_some_and(|widget| widget.wheels());
+        let other = joined
+            .into_iter()
+            .flatten()
+            .filter(|item| Some(*item) != on);
+        let widget = on.into_iter().chain(other).find(takes);
+        if !tiling && widget.is_none() {
             return;
         }
         // A touchpad sends small parts of a step.
         self.wheel += delta;
         let steps = self.wheel / WHEEL_DELTA as i32;
         self.wheel %= WHEEL_DELTA as i32;
-        if volume {
-            if steps != 0 && !self.pretend("wheel") {
-                self.volume
-                    .step(steps as f32 * self.settings.volume.scroll_step);
+        if let Some(item) = widget {
+            if steps != 0 && item.widget().is_some_and(|spec| spec.per_monitor) {
+                let on = self.strips[at].screen.name.clone();
+                self.widget_input(item, Told::Turn { on: &on, steps });
+            } else if steps != 0 {
+                self.widget_input(item, Told::Wheel(steps));
             }
             return;
         }
-        if pill {
-            return self.turn_pill(-steps);
-        }
-        if tiling {
-            let monitor = &self.strips[at].screen.name;
-            // Down is on to the next one.
-            if steps != 0 {
-                self.switch_layout(self.shown_workspace(monitor), -steps as isize);
-            }
-            return;
-        }
-        if players {
-            if steps != 0 && !self.pretend("another player") {
-                self.media.step(-steps);
-            }
-            return;
-        }
-        let all = &self.strips[at].here.workspaces;
-        let current = all.iter().position(|workspace| workspace.is_displayed);
-        if let Some(current) = current.filter(|_| steps != 0) {
-            let next = (current as i32 - steps).clamp(0, all.len() as i32 - 1) as usize;
-            if next != current {
-                self.focus(at, next);
-            }
+        let monitor = &self.strips[at].screen.name;
+        // Down is on to the next one.
+        if steps != 0 {
+            self.switch_layout(self.shown_workspace(monitor), -steps as isize);
         }
     }
 
@@ -3010,8 +2703,6 @@ impl App {
             "skin": self.settings.skin,
             "backdrop": self.settings.glass.backdrop,
             "theme": self.settings.theme.preset,
-            "style": self.settings.workspaces.style,
-            "mediaStyle": self.settings.media.style,
             "clickThrough": self.state.through,
             "hidden": self.hidden,
             "tip": self.tip.as_ref().map(|(_, tip)| &tip.text),
@@ -3021,49 +2712,32 @@ impl App {
             "waiting": self.waiting.is_some(),
             "undo": self.undo.len(),
             "saved": !self.unsaved,
-            "glazewm": self.connected,
+            "glazewm": self.desk.connected,
             "sizes": self.sizes,
-            "clock": clock_text(&self.state.clock, self.strips.first().is_some_and(|s| s.bar.places().clock.date)),
-            "modes": self.state.modes.iter().map(|mode| mode.label()).collect::<Vec<_>>(),
-            "paused": self.state.paused,
+            "modes": self.desk.modes.iter().map(|mode| mode.label()).collect::<Vec<_>>(),
+            "paused": self.desk.paused,
             "reserved": self.spaces.iter().map(|space| space.depth).collect::<Vec<_>>(),
             "icons": self.state.icons.values().filter(|icon| icon.is_some()).count(),
-            "load": {
-                "cpu": self.state.load.processor, "memory": self.state.load.memory, "disk": self.state.load.disk,
-                "battery": self.state.load.battery.map(|(charge, _)| charge),
-                "connection": format!("{:?}", self.state.load.network.connection),
-                "down": self.state.load.network.down, "up": self.state.load.network.up,
-            },
-            "volume": self.state.volume.map(|level| json!({"percent": level.percent, "muted": level.muted})),
-            "media": self.state.playing.as_ref().map(|playing| json!({
-                "app": playing.app_id, "title": playing.title, "playing": playing.playing, "music": playing.music,
-                "time": playing.timeline.map(|line| line.text(clock::ticks(), playing.playing)),
-                "cover": playing.cover.as_ref().map(|cover| [cover.original.0, cover.original.1]),
-            })),
-            "weather": self.state.weather.map(|now| temperature(now.celsius, self.settings.weather.unit)),
-            "place": self.place.as_ref().and_then(|place| place.as_ref().ok()),
-            "placeProblem": self.place.as_ref().and_then(|place| place.as_ref().err()),
-            "keyboard": self.state.keyboard,
-            "listening": self.followed.is_some(),
-            "equalizerUpdates": self.heights,
             "settings": self.panel.as_ref().map(Panel::report),
             "logo": self.logo.as_ref().map(Logo::theme).filter(|_| self.panel.is_some()),
             "flyout": self.report_flyout(),
-            "reading": self.system.iter().map(|source| source.of).collect::<Vec<_>>(),
-            "power": self.report_power(),
-            "limits": self.report_limits(),
             "tiling": self.report_tiling(),
             "leaving": self.leaving(),
         });
-        let bars: Vec<Value> = self.strips.iter().map(Strip::report).collect();
+        // More in the macro above is more than it can take.
+        self.report_widgets(&mut status);
+        let bars: Vec<Value> = self
+            .strips
+            .iter()
+            .map(|strip| strip.report(&self.state))
+            .collect();
         // The main one's also at the top, where it's easy to find.
         if let (Some(all), Some(Value::Object(main))) = (status.as_object_mut(), bars.first()) {
             all.extend(main.clone());
         }
         status["bars"] = bars.into();
         // On each bar that's what's drawn of it.
-        status["trayIcons"] = self.report_tray();
-        status["home"] = self.report_home();
+        status["startup"] = self.startup.state.is_on().into();
         status["update"] = self.report_update();
         self.without_names(&mut status);
         self.without_words(&mut status);

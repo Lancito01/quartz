@@ -13,19 +13,18 @@ use crate::{
     view::{Leaving, place as put},
 };
 use quartz_core::{
-    calendar,
+    disc,
     flyout::{self, Act, Area, Kind, Look, Move, Part, Role, Sheet},
-    home::sheet::{row_of, todo_of},
     panel::Rect,
     presets::Theme,
     settings::{Animations, Backdrop, Edge, Settings, Skin},
-    tray::{self, Nudge, wire::Click},
+    widget::{Click, Nudge},
 };
 use quartz_gfx::{
     color,
-    glass::{self, Island, SHADOW},
+    glass::{self, Island, Material, SHADOW},
     moves::{Mover, OPACITY, Sprung},
-    outline::Shape,
+    outline::{Point, Shape},
     paint::Painter,
     shapes::Round,
 };
@@ -101,9 +100,15 @@ pub enum Ask {
     /// Whether the focus goes back to where it was.
     Close(bool),
     Do(Act),
+    /// The middle button on a part of a widget.
+    Middle(Act),
     /// Not `true` while it's still being dragged.
     Set(Act, f32, bool),
-    /// On an icon of the tray, by its name.
+    /// The same for a place on a disc.
+    Point(Act, f32, f32, bool),
+    /// So many pages on, or back, or with 0 to the first.
+    Page(i32),
+    /// On an icon of a widget, by its key.
     Click(String, Click),
     Nudge(String, Nudge),
     /// The caret goes before this letter of a line that's typed in, or what's selected goes up to there.
@@ -159,10 +164,11 @@ impl Style {
 /// How far the pointer goes before what's under it comes along, at 100% scaling.
 const FAR: f32 = 4.0;
 
-/// An icon of the tray with the button down on it, or one of the to-do list.
+/// An icon of a widget with the button down on it, or a row.
 struct Carried {
-    /// Of a part, and all of them whose name starts with it.
+    /// Of a part, and of the row that is, with all that goes with it.
     id: String,
+    row: Option<String>,
     key: String,
     /// Where on the sheet that was, and where the pointer is by now.
     from: (f32, f32),
@@ -172,15 +178,15 @@ struct Carried {
 }
 
 impl Carried {
-    fn has(&self, id: &str) -> bool {
-        id == self.id || todo_of(&self.id).is_some() && todo_of(id) == todo_of(&self.id)
+    fn has(&self, part: &Part) -> bool {
+        part.id == self.id || self.row.is_some() && part.of == self.row
     }
 
     /// How far it is from where it was lifted, and where its middle is.
     fn by(&self) -> Option<[(f32, f32); 2]> {
         let [start, grip] = self.lifted?;
         // A row only goes up and down.
-        let x = if todo_of(&self.id).is_some() {
+        let x = if self.row.is_some() {
             start.0
         } else {
             self.to.0 - grip.0
@@ -189,6 +195,9 @@ impl Carried {
         Some([(middle.0 - start.0, middle.1 - start.1), middle])
     }
 }
+
+/// How far up from the bottom of a film its line is held, in rem.
+const LINE: f32 = 2.4;
 
 pub struct Flyout {
     pub kind: Kind,
@@ -213,6 +222,8 @@ pub struct Flyout {
     hand: ContainerVisual,
     carried: Option<Carried>,
     island: Option<Island>,
+    /// Behind the island.
+    shadow: Option<SpriteVisual>,
     views: Vec<View>,
     thumb: Option<SpriteVisual>,
     ring: Option<(String, Rect, SpriteVisual)>,
@@ -226,6 +237,8 @@ pub struct Flyout {
     pressed: Option<(String, bool)>,
     /// The line whose text is being selected, and how far that is.
     marking: Option<(String, usize)>,
+    /// The film whose line is held.
+    scrubbing: Option<String>,
     focus: Option<String>,
     /// Whether the keyboard is used, which is when the focus shows.
     keyed: bool,
@@ -329,6 +342,7 @@ impl Flyout {
             carried: None,
             root,
             island: None,
+            shadow: None,
             views: Vec::new(),
             thumb: None,
             ring: None,
@@ -339,11 +353,12 @@ impl Flyout {
             rolled: None,
             pressed: None,
             marking: None,
+            scrubbing: None,
             keyed,
             access: Access::new(window, wish),
             style,
         };
-        if kind == Kind::Home {
+        if matches!(kind, Kind::Widget(_)) && kind.leaves_focus() {
             KEEPS_OFF.set(Some(window.0 as isize));
         }
         flyout.build(true)?;
@@ -414,7 +429,7 @@ impl Flyout {
             X: (place.right - place.left) as f32,
             Y: (place.bottom - place.top) as f32,
         })?;
-        let shape = Shape::rounded(kit.painter.px(self.style.radius));
+        let shape = self.shape(width);
         let shadow = compositor.CreateSpriteVisual()?;
         let dark = DARK[usize::from(self.style.theme.is_dark())];
         shadow.SetBrush(&glass::shadow(
@@ -426,13 +441,7 @@ impl Flyout {
         )?)?;
         put(&shadow.cast()?, 0.0, 0.0, width + 2.0 * x, height + 2.0 * y)?;
         root.Children()?.InsertAtTop(&shadow)?;
-        let body = material::of(
-            &self.settings,
-            &self.style.theme,
-            self.style.tint,
-            &kit.painter,
-            (self.anchor.screen.rect, place),
-        )?;
+        let body = self.material(place)?;
         let island = Island::new(
             &kit.mover,
             &kit.painter,
@@ -462,18 +471,74 @@ impl Flyout {
         self.everything.Children()?.InsertAtTop(&root)?;
         let old = std::mem::replace(&mut self.root, root);
         if self.island.is_some() {
-            self.root.SetOpacity(0.0)?;
-            kit.mover.ease(&self.root.cast()?, OPACITY, 1.0, 0.2)?;
-            self.leaving
-                .cover(&self.everything, old.cast()?, &kit.mover)?;
+            // At once. Fading the new one in over the old shows their see-through grounds twice, which blinks, and a
+            // taller old one sticks out from under it.
+            self.everything.Children()?.Remove(&old)?;
         }
         self.island = Some(island);
+        self.shadow = Some(shadow);
         (self.ring, self.thumb) = (None, None);
         self.show_thumb()?;
         if self.is_carrying() {
             self.lift()?;
         }
         self.touch()
+    }
+
+    fn shape(&self, width: f32) -> Shape {
+        let painter = &self.kit.painter;
+        let mut shape = Shape::rounded(painter.px(self.style.radius));
+        if self.kind == Kind::Approval {
+            // Towards the sign, as nobody clicked to open this.
+            let wide = painter.px(18.0);
+            let room = shape.radius + wide / 2.0;
+            let middle = (self.anchor.middle - self.area[0]) as f32;
+            shape.point = Some(Point {
+                x: middle.clamp(room, (width - room).max(room)).round(),
+                wide,
+                tall: painter.px(8.0),
+                below: self.style.edge == Edge::Bottom,
+            });
+        }
+        shape
+    }
+
+    fn material(&self, place: RECT) -> Result<Material> {
+        material::of(
+            &self.settings,
+            &self.style.theme,
+            self.style.tint,
+            &self.kit.painter,
+            (self.anchor.screen.rect, place),
+        )
+    }
+
+    /// Makes it as big as its area now is, keeping all that's on it: made anew it would blink.
+    fn resize(&mut self) -> Result<()> {
+        let place = around(self.area, self.kit.painter.scale);
+        let (width, height) = (
+            (self.area[2] - self.area[0]) as f32,
+            (self.area[3] - self.area[1]) as f32,
+        );
+        let (x, y) = (
+            (self.area[0] - place.left) as f32,
+            (self.area[1] - place.top) as f32,
+        );
+        let (shape, body) = (self.shape(width), self.material(place)?);
+        self.root.SetSize(windows_numerics::Vector2 {
+            X: (place.right - place.left) as f32,
+            Y: (place.bottom - place.top) as f32,
+        })?;
+        if let Some(shadow) = &self.shadow {
+            put(&shadow.cast()?, 0.0, 0.0, width + 2.0 * x, height + 2.0 * y)?;
+        }
+        let mover = &self.kit.mover;
+        if let Some(island) = &mut self.island {
+            island.resize(mover, &self.kit.painter, body, (width, height), shape)?;
+        }
+        self.scroll = self.scroll.min((self.sheet.height - self.view()).max(0.0));
+        let offset = -self.kit.painter.px(self.scroll);
+        self.kit.mover.ease(&self.page.cast()?, Y, offset, 0.001)
     }
 
     /// Shows this now, in these colours, and beside this.
@@ -493,6 +558,8 @@ impl Flyout {
         if !again && sheet == self.sheet {
             return Ok(());
         }
+        // In other colours or on another screen it's simply there anew: fading over, both shadows would show.
+        let restyled = style != self.style || anchor.screen != self.anchor.screen;
         self.kit.pictures = pictures;
         // What's under the pointer or the keyboard may be gone.
         let old = std::mem::replace(&mut self.sheet, sheet);
@@ -505,6 +572,7 @@ impl Flyout {
         let gone = |id: &String| self.sheet.find(id).is_none();
         self.pressed.take_if(|(id, _)| gone(id));
         self.marking.take_if(|(id, _)| gone(id));
+        self.scrubbing.take_if(|id| gone(id));
         // Its program may end meanwhile.
         if self
             .carried
@@ -533,15 +601,21 @@ impl Flyout {
                     SWP_NOACTIVATE,
                 )?
             };
-            self.build(false)?;
+            if restyled {
+                self.everything.Children()?.Remove(&self.root)?;
+                self.island = None;
+                self.build(false)?;
+            } else {
+                self.resize()?;
+                self.change(old)?;
+            }
         } else {
             self.change(old)?;
-            if let Some((thumb, island)) = self.thumb.take_if(|_| longer).zip(self.island.as_ref())
-            {
+        }
+        if longer || again {
+            if let Some((thumb, island)) = self.thumb.take().zip(self.island.as_ref()) {
                 island.content.Children()?.Remove(&thumb)?;
             }
-        }
-        if longer {
             self.scroll_to(self.scroll)?;
             self.show_thumb()?;
             if self.keyed {
@@ -557,38 +631,38 @@ impl Flyout {
         let mut before = std::mem::take(&mut self.views);
         let kit = &self.kit;
         let sliding = self.pressed.as_ref().filter(|(_, slides)| *slides);
-        // The visuals stay in the order they came in, so that only holds while the parts do too. Icons are over all others, and
-        // so is what's to do.
-        let is_icon =
-            |part: &&Part| matches!(part.look, Look::Icon { .. }) || todo_of(&part.id).is_some();
+        let is_icon = |part: &&Part| matches!(part.look, Look::Icon { .. }) || part.of.is_some();
         let fixed = |sheet: &Sheet| -> Vec<String> {
             let fixed = sheet.parts.iter().filter(|part| !is_icon(part));
             fixed.map(|part| part.id.clone()).collect()
         };
         let same = fixed(&old) == fixed(&self.sheet);
         let held = self.carried.as_ref().filter(|one| one.lifted.is_some());
-        let mut covered = false;
         for part in &self.sheet.parts {
             let at = before.iter().position(|view| view.part.id == part.id);
             let view = at.map(|at| before.remove(at));
             self.views.push(match view {
-                Some(mut view) if held.is_some_and(|held| held.has(&part.id)) => {
+                Some(mut view) if held.is_some_and(|held| held.has(part)) => {
                     view.stay(kit, part.clone())?;
                     view
                 }
-                Some(mut view) if (same || is_icon(&part)) && view.part.is_like(part) => {
+                Some(mut view) if view.part.is_like(part) => {
                     let now = sliding.is_some_and(|(id, _)| *id == part.id);
                     view.go(kit, part.clone(), now)?;
                     view
                 }
                 view => {
                     let new = View::new(kit, &self.page, part.clone(), None)?;
-                    covered |= !same;
                     if let Some(view) = view {
                         if same {
                             new.follow(&view, &self.page)?;
                         }
-                        view.leave(&self.page, &mut self.leaving, &kit.mover)?;
+                        // The ground of something fading over a new one would be there twice.
+                        if matches!(view.part.look, Look::Tile { .. }) {
+                            view.remove(&self.page)?;
+                        } else {
+                            view.leave(&self.page, &mut self.leaving, &kit.mover)?;
+                        }
                     }
                     new
                 }
@@ -597,13 +671,18 @@ impl Flyout {
         for view in before {
             view.leave(&self.page, &mut self.leaving, &kit.mover)?;
         }
-        for view in self
-            .views
-            .iter()
-            .filter(|view| covered && is_icon(&&view.part))
-        {
-            if held.is_none_or(|held| !held.has(&view.part.id)) {
-                view.raise(&self.page)?;
+        // They stay in the order they came in, which new ones among them would leave wrong. Icons are over all others, and so are
+        // rows.
+        if !same {
+            let there = |view: &&View| held.is_none_or(|held| !held.has(&view.part));
+            for icons in [false, true] {
+                let these = self
+                    .views
+                    .iter()
+                    .filter(|view| is_icon(&&view.part) == icons);
+                for view in these.filter(there) {
+                    view.raise(&self.page)?;
+                }
             }
         }
         let all = self.page.Children()?;
@@ -611,8 +690,7 @@ impl Flyout {
         all.InsertAtTop(&self.hand)?;
         let turned = (self.sheet.turned - old.turned).signum();
         if turned != 0 {
-            let grid = |id: &str| id.starts_with("day ") || id.starts_with("week ");
-            for view in self.views.iter_mut().filter(|view| grid(&view.part.id)) {
+            for view in self.views.iter_mut().filter(|view| view.part.slides) {
                 view.slide(kit, turned as f32)?;
             }
         }
@@ -673,6 +751,11 @@ impl Flyout {
         kit.mover.ease(&visual.cast()?, Y, kit.painter.px(y), 0.15)
     }
 
+    /// For another page on the same flyout.
+    pub fn to_top(&mut self) -> Result<()> {
+        self.scroll_to(0.0)
+    }
+
     fn scroll_to(&mut self, scroll: f32) -> Result<()> {
         let scroll = scroll.clamp(0.0, (self.sheet.height - self.view()).max(0.0));
         if scroll == self.scroll {
@@ -697,19 +780,20 @@ impl Flyout {
         )
     }
 
-    /// Whether the pointer is on the days, or what's over and under them.
-    fn on_calendar(&self) -> bool {
-        self.pointer.is_some_and(|(x, y)| {
-            let days = self.sheet.find("month").map(|part| part.rect);
-            days.is_some_and(|days| x < days.end() && y < days.bottom())
-        })
+    /// Whether the pointer is where the wheel turns the pages.
+    fn on_pages(&self) -> bool {
+        self.pointer
+            .zip(self.sheet.pages)
+            .is_some_and(|((x, y), pages)| pages.contains(x, y))
     }
 
-    /// Whether keys are the calendar's. Something to type in or to slide has its own use for them.
-    fn turns_months(&self) -> bool {
+    /// Whether keys turn the pages. Something to type in or to slide has its own use for them.
+    fn turns_pages(&self) -> bool {
         let on = self.focus.as_ref().and_then(|id| self.sheet.find(id));
-        self.kind == Kind::Home
-            && on.is_none_or(|part| !matches!(part.role, Role::Slider(_) | Role::Edit(_)))
+        self.sheet.pages.is_some()
+            && on.is_none_or(|part| {
+                !matches!(part.role, Role::Slider(_) | Role::Disc(_) | Role::Edit(_))
+            })
     }
 
     fn hit(&self) -> Option<&Part> {
@@ -743,7 +827,7 @@ impl Flyout {
             .map_or((from.0 - middle.0, from.1 - middle.1), |[_, grip]| grip);
         carried.lifted = Some([middle, grip]);
         for view in &self.views {
-            if carried.has(&view.part.id) {
+            if carried.has(&view.part) {
                 view.hand_over(&self.page, &self.hand)?;
             }
         }
@@ -762,10 +846,7 @@ impl Flyout {
             Z: 0.0,
         })?;
         let [left, top, ..] = self.on_screen(Rect::new(middle.0, middle.1, 0.0, 0.0));
-        let row = self
-            .carried
-            .as_ref()
-            .is_some_and(|one| todo_of(&one.id).is_some());
+        let row = self.carried.as_ref().is_some_and(|one| one.row.is_some());
         pace::held(if row { top } else { left } as f32);
         Ok(Some(middle))
     }
@@ -796,7 +877,7 @@ impl Flyout {
             return Ok(false);
         };
         for view in &mut self.views {
-            if carried.has(&view.part.id) {
+            if carried.has(&view.part) {
                 view.put_down(&self.kit, (&self.hand, &self.page), by)?;
             }
         }
@@ -823,6 +904,10 @@ impl Flyout {
                     self.scroll_held(self.near_an_end(at.1))?;
                     return self.carry(self.on_sheet(x, y));
                 }
+                if let Some(id) = &self.scrubbing {
+                    self.scrub(id, at.0, false)?;
+                    return Ok(None);
+                }
                 if let Some((id, before)) = self.marking.clone() {
                     let letter = self.letter_at(&id, at.0);
                     let Some(letter) = letter.filter(|letter| *letter != before) else {
@@ -847,12 +932,22 @@ impl Flyout {
             }
             Input::Other(click, x, y) => {
                 self.pointer = Some(self.on_sheet(x, y));
-                self.icon_hit().map(|key| Ask::Click(key, click))
+                // A widget's parts may have something for the middle button.
+                let own = self.hit().and_then(|part| match &part.act {
+                    Some(act @ Act::Widget(_))
+                        if click == Click::Middle && icon_key(part).is_none() =>
+                    {
+                        Some(act.clone())
+                    }
+                    _ => None,
+                });
+                own.map(Ask::Middle)
+                    .or_else(|| self.icon_hit().map(|key| Ask::Click(key, click)))
             }
             Input::Menu => self.icon_focused().map(|key| Ask::Click(key, Click::Menu)),
             Input::Nudge(way) => {
                 self.keyed = true;
-                let row = self.focus.as_deref().and_then(todo_of).map(row_of);
+                let row = self.focused().and_then(|part| part.of.clone());
                 let key = self.icon_focused().or(row);
                 key.map(|key| Ask::Nudge(key, way))
             }
@@ -870,9 +965,12 @@ impl Flyout {
                 }
                 self.pointer = Some(at);
                 self.keyed = false;
-                let hit = self
-                    .hit()
-                    .map(|part| (part.id.clone(), part.slide().is_some()));
+                if let Some(id) = self.line_at(at) {
+                    self.scrub(&id, at.0, false)?;
+                    self.scrubbing = Some(id);
+                    return Ok(None);
+                }
+                let hit = self.hit().map(|part| (part.id.clone(), part.drags()));
                 if let Some((id, _)) = &hit {
                     self.focus = Some(id.clone());
                 }
@@ -887,13 +985,17 @@ impl Flyout {
                     self.marking = self.focus.clone().map(|id| (id, letter));
                     return Ok(Some(Ask::Place(act, letter, held(VK_SHIFT))));
                 }
-                let icon = self.icon_hit().map(|key| (tray::part_of(&key), key));
+                let icon = self
+                    .hit()
+                    .and_then(|part| Some((part.id.clone(), None, icon_key(part)?)));
                 let row = self
                     .hit()
                     .filter(|part| matches!(part.look, Look::Row { .. }));
-                let row = row.map(|part| (part.id.clone(), part.id.clone()));
-                self.carried = icon.or(row).map(|(id, key)| Carried {
+                let row =
+                    row.and_then(|part| Some((part.id.clone(), part.of.clone(), part.of.clone()?)));
+                self.carried = icon.or(row).map(|(id, row, key)| Carried {
                     id,
+                    row,
                     key,
                     from: at,
                     to: at,
@@ -902,7 +1004,12 @@ impl Flyout {
                 self.drag(false)
             }
             Input::Up(x, y) => {
-                self.pointer = Some(self.on_sheet(x, y));
+                let at = self.on_sheet(x, y);
+                self.pointer = Some(at);
+                if let Some(id) = self.scrubbing.take() {
+                    self.scrub(&id, at.0, true)?;
+                    return Ok(None);
+                }
                 if self.marking.take().is_some() {
                     self.pressed = None;
                     return Ok(None);
@@ -912,13 +1019,14 @@ impl Flyout {
                     self.touch()?;
                     return Ok(Some(Ask::Drop));
                 }
+                let icon = self.icon_hit();
                 let hit = self.hit().map(|part| (&part.id, part.act.clone()));
                 let pressed = self.pressed.as_ref();
                 let same = hit.filter(|(id, _)| pressed == Some(&((*id).clone(), false)));
-                let act = same.and_then(|(_, act)| act).map(|act| match act {
+                let act = same.and_then(|(_, act)| act).map(|act| match icon {
                     // The keyboard asks for something else.
-                    Act::Tray(key) => Ask::Click(key, Click::Left),
-                    act => Ask::Do(act),
+                    Some(key) => Ask::Click(key, Click::Left),
+                    None => Ask::Do(act),
                 });
                 let act = act.or_else(|| self.drag(true));
                 self.pressed = None;
@@ -927,6 +1035,9 @@ impl Flyout {
             Input::Lost if self.is_carrying() => return self.back(),
             Input::Key(27, _) if self.is_carrying() => return self.back(),
             Input::Lost => {
+                if let (Some(id), Some((x, _))) = (self.scrubbing.take(), self.pointer) {
+                    self.scrub(&id, x, true)?;
+                }
                 (self.carried, self.marking) = (None, None);
                 let act = self.drag(true);
                 self.pressed = None;
@@ -944,17 +1055,14 @@ impl Flyout {
                 self.wheel += delta;
                 let steps = self.wheel / WHEEL_DELTA as i32;
                 self.wheel %= WHEEL_DELTA as i32;
-                // On a calendar the wheel goes through the months, unless it takes scrolling to see one.
-                if self.kind == Kind::Home
-                    && self.on_calendar()
-                    && self.sheet.height <= self.view() + 0.5
-                {
-                    return Ok((steps != 0).then(|| Ask::Do(Act::Month(-steps))));
+                // The wheel turns the pages, unless it takes scrolling to see one.
+                if self.on_pages() && self.sheet.height <= self.view() + 0.5 {
+                    return Ok((steps != 0).then_some(Ask::Page(-steps)));
                 }
                 let rolls = self.rolled.is_some_and(|at| at.elapsed() < ROLLS);
                 let on = self.hit().filter(|part| part.slide().is_some() && !rolls);
-                // Someone scrolling over a player doesn't want to be somewhere else in the song.
-                let on = on.filter(|part| !matches!(part.act, Some(Act::Seek(_))));
+                // Someone scrolling over a player doesn't want to be somewhere else in the song, for one.
+                let on = on.filter(|part| part.slide().is_some_and(|slide| !slide.still));
                 match on.and_then(|part| part.slide().zip(part.act.clone())) {
                     Some((slide, act)) if steps != 0 => {
                         let value = slide.value + steps as f32 * slide.page;
@@ -969,8 +1077,8 @@ impl Flyout {
                     }
                 }
             }
-            Input::Key(key, _) if self.turns_months() && calendar::key(key).is_some() => {
-                calendar::key(key).map(Ask::Do)
+            Input::Key(key, _) if self.turns_pages() && flyout::turns(key).is_some() => {
+                flyout::turns(key).map(Ask::Page)
             }
             // With nothing on it to go to, the arrows scroll.
             Input::Key(key, _)
@@ -1001,6 +1109,7 @@ impl Flyout {
                     }
                     Move::Use => act.map(Ask::Do),
                     Move::To(value) => act.map(|act| Ask::Set(act, value, true)),
+                    Move::At(x, y) => act.map(|act| Ask::Point(act, x, y, true)),
                 }
             }
             // Whoever has something to type in takes them before.
@@ -1039,11 +1148,7 @@ impl Flyout {
     fn near_an_end(&self, y: f32) -> f32 {
         let (near, y) = (1.6 * self.style.rem, y - self.scroll);
         let over = (near - y).max(0.0) - (y - self.view() + near).max(0.0);
-        if self
-            .carried
-            .as_ref()
-            .is_some_and(|one| todo_of(&one.id).is_some())
-        {
+        if self.carried.as_ref().is_some_and(|one| one.row.is_some()) {
             -0.35 * over.clamp(-near, near)
         } else {
             0.0
@@ -1122,9 +1227,18 @@ impl Flyout {
         self.sheet.find(self.focus.as_ref()?).and_then(icon_key)
     }
 
+    /// The key of the icon that this part is, if it's one.
+    pub fn icon_of(&self, id: &str) -> Option<String> {
+        self.sheet.find(id).and_then(icon_key)
+    }
+
     /// Where an icon is on the screen.
     pub fn icon_place(&self, key: &str) -> Option<RECT> {
-        let part = self.sheet.find(&tray::part_of(key))?;
+        let part = self
+            .sheet
+            .parts
+            .iter()
+            .find(|part| icon_key(part).as_deref() == Some(key))?;
         let [x, y, width, height] = self.on_screen(part.rect).map(|n| n.round() as i32);
         Some(RECT {
             left: x,
@@ -1143,12 +1257,39 @@ impl Flyout {
         }
     }
 
+    /// The film whose line along the bottom is here.
+    fn line_at(&self, (x, y): (f32, f32)) -> Option<String> {
+        let line = |part: &&Part| {
+            let lined = matches!(&part.look, Look::Film(film) if !film.line.is_empty());
+            let top = part.rect.bottom() - LINE * self.style.rem;
+            lined
+                && (part.rect.x..part.rect.end()).contains(&x)
+                && (top..part.rect.bottom()).contains(&y)
+        };
+        self.sheet
+            .parts
+            .iter()
+            .find(line)
+            .map(|part| part.id.clone())
+    }
+
+    fn scrub(&self, id: &str, x: f32, let_go: bool) -> Result<()> {
+        let view = self.views.iter().find(|view| view.part.id == id);
+        view.map_or(Ok(()), |view| {
+            view.scrub(&self.kit, x - view.part.rect.x, let_go)
+        })
+    }
+
     /// Moves the slider that's held to the pointer, for good if it's `done`.
     fn drag(&self, done: bool) -> Option<Ask> {
         let (id, _) = self.pressed.as_ref().filter(|(_, slides)| *slides)?;
-        let (part, (x, _)) = self.sheet.find(id).zip(self.pointer)?;
-        let value = self.value_at(part, x)?;
+        let (part, (x, y)) = self.sheet.find(id).zip(self.pointer)?;
         let act = part.act.clone()?;
+        if matches!(part.role, Role::Disc(_)) {
+            let (x, y) = disc::place(part.rect, (x, y));
+            return Some(Ask::Point(act, x, y, done));
+        }
+        let value = self.value_at(part, x)?;
         Some(Ask::Set(act, value, done))
     }
 
@@ -1229,6 +1370,7 @@ impl Flyout {
             let value = match &part.role {
                 Role::Toggle(on) | Role::Choice(on) => json!(on),
                 Role::Slider(slide) => json!(slide.value),
+                Role::Disc(spot) => json!(spot.at),
                 _ => Value::Null,
             };
             let place = self.on_screen(part.rect).map(|n| n.round() as i32);
@@ -1258,8 +1400,8 @@ impl Flyout {
 }
 
 fn icon_key(part: &Part) -> Option<String> {
-    match &part.act {
-        Some(Act::Tray(key)) => Some(key.clone()),
+    match (&part.look, &part.act) {
+        (Look::Icon { .. }, Some(Act::Widget(key))) => Some(key.clone()),
         _ => None,
     }
 }

@@ -91,7 +91,7 @@ thread that exists only while it's on. Windows gives the space back when the pro
 
 - What's on it is a `Sheet`, a list of parts that say everything about themselves: place, look, name, role and what using them does
   (`core/src/flyout.rs`). Drawing (`app/src/parts.rs`), clicking, the keyboard and screen readers all go by that list, so a new
-  flyout is a function that makes a sheet (as in `core/src/sound.rs` and `core/src/media.rs`), a `Kind`, and its case in `app/src/shell/flyouts.rs`, which
+  flyout is a function that makes a sheet (as in `widgets/volume/sheet.rs` and `widgets/media/sheet.rs`), a `Kind`, and its case in `app/src/shell/flyouts.rs` (widgets need none of that, see Modular widgets), which
   opens and closes them, does what's clicked, and starts and stops the source.
 - They share their look: `core/src/lay.rs` lays out headings and tiles, and the kinds of parts (`Look`) are the same for all. HANDOFF.md,
   "How the flyouts look", says what to use for what.
@@ -105,6 +105,222 @@ thread that exists only while it's on. Windows gives the space back when the pro
   nothing about flyouts, so the settings window can use it too. Nothing of it is loaded before a program asks.
 
 **Custom CSS** has no equivalent. Proposal: colours, sizes, opacity, rim and shadow as settings under `theme`. Owner decides.
+
+## Modular widgets (owner, 2026-12-30)
+
+**Approved by the owner 2026-12-30. Steps 1 to 3 are built** (see Order); choices below are decided.
+
+Asked: a widget is added without changing Quartz's code; almost anyone can; fully featured; no loss of speed, smoothness
+or lightness. Decided: one folder layout; user widgets are DLLs (C interface, small Rust kit), isolated, approved.
+
+### Folder
+
+```
+widgets\hue\                      built in: in the source, compiled into quartz.exe
+~\.quartz\widgets\hue.dll         the user's: one file, dropped in, no rebuild of Quartz
+widgets\hue\
+  widget.json   name, icon (lines, boxes and arcs on a grid of 24), options, permissions, default place,
+                when it gives way, interface version
+  lib.rs ...    source
+  tests\        its tests, every .rs file
+```
+
+- One source builds both ways: it uses only the kit, so it's a module of Quartz or a DLL. Hue proves it.
+- `widget.json` is read without running anything: the settings list a widget and its options before it's approved. A
+  user's DLL carries it inside (a resource, packed in by the kit; owner, 2026-12-30), so one file is shared. It reads with the DLL
+  loaded as data only (checked in step 2; `platform/src/library.rs`).
+- Settings stay Quartz's to save: no folder of configs, and a widget writes no file.
+- New and changed DLLs are picked up by watching the folder, or by "Reload widgets" on Config, without restarting the bar
+  (step 2); they still wait for approval.
+- No central list: a `build.rs` in `crates/widgets` scans `widgets\*` and writes the registry and the test modules.
+  Built-ins share that crate's dependencies; a new dependency is one line there.
+- Options are rows as in `form.rs` (toggle, choice, number, text, button, note). Built-ins keep their names in
+  `config.json` (`sections.clock`, ...); user ones are under `widgets.<name>`. A missing widget keeps its place and options.
+
+### What a widget is
+
+Messages in, messages out. It never draws and never sees a window.
+
+| In | Out |
+| --- | --- |
+| start (options, saved data), options changed | bar face: icon, text, ring, meter, dots, picture; long and short form; or nothing |
+| wanted or not (on a shown bar, flyout open) | flyout: today's `Sheet` (`Look` parts) |
+| click (left, middle), wheel, slide, typed, key, settings button | settings note, greyed rows, tip, warning, log line, data to keep, `status` |
+
+- Quartz draws with its own parts and animations, so themes, glass, contrast, keyboard and screen readers come for free.
+  Own graphics only as a picture.
+- A widget does its own I/O on its own threads, and nothing while not wanted.
+- C interface: `qw_abi`, `qw_new(host, bytes)`, `qw_event(it, bytes)`, `qw_drop(it)`, and `host.send(bytes)`. Bytes are
+  JSON; unknown fields are ignored. Any language that makes a DLL works. The Rust kit hides all of it behind one trait.
+- Built-ins call that trait directly: no JSON, no process, no cost.
+- "Almost anyone": `quartz.exe widget new <name>` writes a working template. Building it needs Rust and the MSVC linker.
+
+As built (step 1): the trait is `crates/widget/src/lib.rs`, one method for each row above; a widget's threads `post` to
+`told`. So far a face is a ring with an icon and a number (`core/src/widget.rs`): add kinds (text, meter, picture) with
+the first widget that needs one. `widget.json` so far: `title`, `flyout`, `icon`, `after`, `showNote`, `options`
+(`text`, `toggle`, `pick`, `number`, `button` rows), and for a DLL `abi`, `permissions`.
+
+### In Quartz
+
+- `Item` becomes a number for a name (still `Copy`); `Content`'s fields a list of faces; `GIVES_WAY` and default places
+  come from `widget.json`; `Kind` and `Act` get one widget case each. Tray, layout, form and hints stop naming widgets.
+- What only Workspaces, Tray, Clock and Media need (window icons, carrying, joining) stays private to built-ins, and
+  moves into the interface only when a user widget could use it.
+- **Two joined sections** (owner, 2026-12-30: clock and music "act as one single widget"): joining is Quartz's, not either
+  widget's. The pill is one input area: what the half under the pointer has no use for goes to the other (wheel: the
+  clock takes it only with pills to turn through, else it switches players). Widgets don't know each other. Built: a widget
+  says whether it has a use for the wheel (`wheels`); the pair is named only in `joins` of the one's `widget.json`.
+- **Only declared pairs join** (owner, 2026-12-30; now just music + clock). Design: `widget.json` names the partner;
+  Quartz does the joining: one shape, input falls through, and a half may offer a background (media: the cover, if set)
+  that Quartz paints across both, so the other widget never gets the picture. The same for user DLLs through the kit.
+  No visible change to today's joined look.
+- **A new widget starts hidden** (owner, 2026-12-30: "should spawn ... in the hidden group"), user or future built-in,
+  also after Allow: the owner drags it where wanted. Today's built-ins keep their defaults (`"onBar": true` in
+  `widget.json`, ignored for a DLL).
+
+### Weather flyout (owner, 2026-12-30; after step 3, in `widgets\weather`)
+
+- About as big as Home's, no scrolling, nothing clickable, Quartz's glass look, own icons. Copy Apple Weather's ideas.
+- Now; hour by hour (icon, rain %, temperature) for as many hours as fit, into tomorrow if need be; as many days as fit
+  and are reliable: name, icon, rain % if any, low, range bar coloured by temperature on one shared scale (dot for now
+  today), high. Wind, gusts, direction with a compass if it fits.
+- A map on the place (typed, else geojs.io) with a "My location" bubble showing the temperature, place names, thin
+  roads: dark grey dry, blue, purple, yellow heavy; readable by itself; the next 5 hours over about 5 s.
+- Open-Meteo for all data, the map too (hourly precipitation and cloud cover on a grid; RainViewer dropped free nowcast
+  and satellite in 2026). Free: non-commercial, 10,000 calls a day, 600 a minute; budget every grid point as a call;
+  CC BY 4.0, so credit it.
+- Base map: OSM tiles are allowed for what's viewed (no prefetch), with a User-Agent naming the app and nothing
+  personal, no Referer, cached 7 days or as the headers say, "© OpenStreetMap contributors" shown. Recolouring isn't
+  addressed. The tiles carry their own names and roads.
+- Fetches and animates only while open; still with animations off. What Quartz lacks (map, film, range bar) goes into
+  Quartz and the kit first.
+
+### Built-ins as examples (owner, 2026-12-30)
+
+**All built-ins move to the widget system**, and serve as examples for writing new ones.
+
+- Each folder is readable on its own: small files, a short `README.md` saying what it shows, asks for and uses.
+- Private-only features are marked, in the README and where used (`use quartz_widget::private`, which doesn't build for
+  a DLL), so nobody copies what won't work.
+- Not every built-in runs as a user widget as it stands: one that reaches Windows itself (volume, media, system readings)
+  would ask Quartz through a permission instead. Its README says so. Hue is the one proven to build both ways.
+- Quartz is GPL-3.0: a shared widget made from a built-in's code is GPL too.
+
+### Protection (user widgets only)
+
+Host processes, `quartz.exe` or a small exe (measure), load the DLLs and pass bytes over two pipes. **User widgets are
+to be as light as built-ins** (owner, 2026-12-30), so: all widgets without permissions share one host; each with a
+permission has its own, so none can use another's permission or read its keys. A crash or hang takes down only its host:
+the widgets in it start again, and the one at fault is switched off. (Replaces one host for each; picked under that rule.)
+Strict sandbox, always: **AppContainer**, **no win32k** (user32 and gdi32 can't load) and a **job object** (UI limits,
+ends with Quartz, no child processes, capped memory and processor). Such a DLL must not import them: said at approval.
+
+### Permissions (owner, 2026-12-30)
+
+`widget.json` lists what it needs, from our list only; an unknown one and it doesn't run. Without any, it can draw
+through Quartz, keep its own data and compute. Each permission is enforced by Windows, or done by Quartz for the widget.
+
+| Permission | Shown as | Enforced by |
+| --- | --- | --- |
+| `internet` | Connect to the internet | Quartz does it |
+| `home-network` | Talk to devices on your network | Quartz does it, home addresses only |
+| `media` / `media-control` | See what's playing / control it | Quartz does it |
+| `volume` | See and change the volume | Quartz does it (see below) |
+| `system` | See processor and memory use | Quartz does it |
+| `notify` | Show notifications | Quartz does it |
+| `open` | Open a web page when you click | Quartz does it |
+| `clipboard-write` / `clipboard-read` | Copy / see what you copy | Quartz does it |
+
+- Start with what Hue needs (`home-network`); add one when a widget needs it. Never offered: screen, keys, other windows
+  or programs, your files, starting programs.
+- **Asked once, before it first runs:** never a popup taking focus; the warning sign says a widget is waiting, the
+  settings show its name, folder, permissions and "runs someone's program on your PC". Allow or Deny, all or nothing.
+  Allowed: not asked again until its files change or it wants more. Denied: never runs, not asked again. Either can be
+  changed in the settings. Never granted by import or by a widget. Built-ins aren't asked.
+- The files are copied to `~\.quartz\approved\<hash>` and loaded from there, so what was approved is what runs;
+  `approved.json` holds hash and permissions.
+- **Kept data** goes through Quartz, so a widget has no folder to write to and can't read another's key.
+- **Crash or hang:** Quartz never waits for a widget; it draws what came last. A crash, or no answer in 5 s to something
+  sent: ended and started once more; a second time within 10 minutes: off, in the warning sign, "Try again" in settings.
+  Too much or malformed output counts as a crash. No heartbeats.
+- **Not protected:** a widget with a network permission can send away anything it's given or typed into it; it can show
+  false things in its own flyout (which carries its name); Windows' own holes. Pictures must be computed by the widget.
+
+What the sandbox stops, tried 2026-12-30 (yes = the widget can):
+
+| | No sandbox | AppContainer alone | Strict |
+| --- | --- | --- | --- |
+| Screen copy, clipboard, keyboard hook | yes | **yes** | no |
+| Other windows' titles | yes | yes | no |
+| Read or write the user's files | yes | no | no |
+| Start programs (job object) | no | no | no |
+| Router and internet, without / with capability | yes | no / yes | no / yes |
+| Read the volume | yes | yes | ole32 won't load |
+| Processes it can list | 340 | 3 | 3 |
+
+- The keyboard hook installed; whether it'd get keys wasn't tried (no real input).
+- **Networked widget, tried 2026-12-30** (throwaway DLL with Quartz's `http.rs` and Hue's `find`, strict sandbox, own
+  threads): mDNS finds the bridge, HTTPS with its own certificate, the event-stream address (403 without a key), and
+  HTTPS to the internet all work, at unboxed speed. With no capability, all fail.
+- **So Quartz does the networking** (picked for the owner, 2026-12-30). Windows can't tell home from internet on a
+  network marked Public: `privateNetworkClientServer` alone reaches nothing and `internetClient` alone
+  reaches the bridge. No widget gets a network capability; Quartz makes the requests (HTTP, its streams, mDNS), holds
+  `home-network` to home addresses, and loads WinHTTP once for all. A widget reaches any server it has permission for (owner, 2026-12-30): besides HTTP, Quartz passes WebSockets and plain TCP and UDP bytes, so any protocol works (step 2; untried).
+- **Unchecked, before promising:** sound, media and other COM through `combase` without ole32 (LPAC shut the volume off
+  but broke sockets without more capabilities); `privateNetworkClientServer` on a network marked Private; pairing and
+  an event stream with a key; registry reads. localhost is blocked in an AppContainer, so tests with stand-in servers
+  need the host unboxed, under `QUARTZ_HOME` only.
+
+Cost (throwaway, release, a 160 KB DLL with a JSON reader):
+
+| Per user widget | Plain process | Strict sandbox |
+| --- | --- | --- |
+| Private memory (working set / commit) | 1.26 / 1.78 MB | 0.98 / 1.36 MB |
+| Start to first answer (median of 7) | 45 ms | 34 ms |
+| Processor per message, widget / Quartz | 15 / 12 µs | 15 / 12 µs |
+| Processor, idle, 10 s | 0 cycles | 0 cycles |
+
+- There and back: 0.03 ms busy, 0.06 ms after 0.5 s idle (worst 0.3). Parsing a flyout of 100 parts (13 KB): 0.3-0.5 ms.
+- Checking an approval at each start (read and SHA-256): 1.3 ms for 1 MB, 12 ms for 10 MB. A permission check on a
+  message is a comparison (not measured). Built-ins and no user widgets: nothing.
+- Five DLLs in one process: 1.00 MB against 0.98 for one, so sharing saves about 1 MB for each widget after the first.
+  A widget with HTTPS will take more than all this (not measured).
+
+### Order
+
+1. **Done.** Kit, registry, `Item` by name; Hue moved into `widgets\hue`, built in.
+2. **Done.** Host, approval, AppContainer; the same Hue source as a DLL; a template and `docs/widgets.md`.
+3. **Done.** All the others, clock last. Left for user widgets: typing on a flyout, icons, cards and faces per monitor are still
+   built-in only.
+
+**Tests** (owner, 2026-12-30): in `widgets\<name>\tests\*`, on-screen ones too.
+
+- Found by `build.rs`, no list to edit: a new file or widget is run by the next suite.
+- The full suite (`cargo test --workspace`) runs them all. One widget's alone: `cargo test --workspace widgets::<name>::`.
+- Plain ones run against a stand-in Quartz from the kit; `tests\screen\*` starts the real bar with the app's harness, under
+  the same rules as now (one at a time, no focus, no sound).
+- None names all widgets.
+- A user widget's tests are its author's to run, in its folder: Quartz's suite never runs them.
+
+As built (step 2):
+
+- The host is `quartz.exe widget-host` (`app/src/host.rs`), its GUI DLLs delay-loaded (`app/build.rs`), as win32k is off.
+  AppContainer needs a registered profile and `LOCALAPPDATA` in its environment.
+- Quartz side: `app/src/shell/dropped.rs` (folder, approval, processes, strikes, watchdog), `shell/remote.rs` (pipes,
+  calls, the stand-in among the widgets). Protocol: `core/src/remote.rs`. Sandbox: `platform/src/sandbox.rs`.
+  Network: `platform/src/net.rs`. DLL end: `widget/src/dll.rs`; `export!(make, "buttonId")`.
+- Imports are read before anything is loaded (`core/src/pe.rs`): a DLL that needs user32, ole32 and the like is Unfit.
+- A widget removed, changed or stopped: its process is restarted with the rest.
+- A sheet is kept while the widget is on the bar, so a flyout opens with its rows.
+- `crates/hue-widget` is Hue's source as a DLL; `crates/probe-widget` crashes, hangs and tries to get out, for
+  `app/tests/dropped.rs`.
+- The template takes the kit from the GitHub repository: it works for others once this is pushed. `QUARTZ_KIT=<path to
+  crates\widget>` takes a local one.
+
+### Owner's choices (2026-12-30)
+
+A process for each user widget; only our permission list, always sandboxed (no "Full access"); all built-ins become
+widgets; script widgets later.
 
 ## Testing
 
@@ -239,6 +455,7 @@ Settings
 - [ ] Dock: live previews, drag to move, media controls in previews, attention, middle click
 - [ ] Quick settings: Wi-Fi, Bluetooth, output, volume per app, brightness, power mode, colour picker, night light
 - [ ] Islands: apps, date and weather, memory, processor, disks, network, GitHub, screen time, wallpaper, show desktop
+- [x] Philips Hue lights (owner, 2026-12-30; neither neosoft nor Smooth): widget, flyout for all and each; not tried on a real bridge
 - [x] AI limits: Claude Code (through its status line, connected and disconnected in the settings), Claude app, Codex, own file or address (T3 Code not built: no file with limits is documented); several accounts, the same one from two sources counted once; left or used
 - [ ] Agent status; auto-hide; floating panels; every screen or main only
 - [ ] Taskbar hidden with guard and restore; keys, each optional

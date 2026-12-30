@@ -1,0 +1,129 @@
+{
+  "title": "Clock",
+  "flyout": "Home",
+  "icon": [
+    ["arc", 12, 12, 9.5, 0, 360],
+    ["line", 12, 6.5, 12, 12, 15.5, 14]
+  ],
+  "after": "workspaces",
+  "always": true,
+  "onBar": true,
+  "leavesFocus": true,
+  "keeps": "home",
+  "options": {
+    "rows": [
+      { "pick": "use24h", "of": [["auto", "Like Windows"], [true, "24"], [false, "12"]], "label": "Hours" },
+      { "toggle": "showSeconds", "label": "Seconds" },
+      {
+        "pick": "fullDate",
+        "of": [["auto", "If it fits"], ["preferred", "Before others"], [true, "Always"], [false, "Never"]],
+        "label": "Date"
+      },
+      {
+        "pick": "dot",
+        "of": [["none", "None"], ["before", "Before"], ["after", "After"], ["both", "Both"]],
+        "label": "Dot"
+      },
+      {
+        "pick": "firstDay",
+        "of": [["auto", "Like Windows"], ["monday", "Monday"], ["sunday", "Sunday"], ["saturday", "Saturday"]],
+        "label": "Week starts",
+        "note": "On the calendar that a click on the clock opens"
+      },
+      { "toggle": "weekNumbers", "on": true, "label": "Week numbers on the calendar" },
+      {
+        "text": "calendars",
+        "takes": "sources",
+        "label": "Your calendars",
+        "note": ".ics addresses or files, with ; between them. Read every half hour",
+        "hint": "https://"
+      }
+    ],
+    "more": {
+      "heading": "Clock panel",
+      "rows": [
+        { "toggle": "home.player", "on": true, "label": "Player", "note": "While something plays" },
+        {
+          "toggle": "home.events",
+          "on": true,
+          "label": "Next event on the bar",
+          "note": "Beside the time, in the hour before it"
+        },
+        { "toggle": "home.timer", "on": true, "label": "Timers" },
+        { "toggle": "home.focus", "on": true, "label": "Focus", "note": "Rounds of work and breaks" },
+        { "toggle": "home.todo", "on": true, "label": "To-do list" },
+        {
+          "toggle": "home.sound",
+          "on": true,
+          "label": "Sound",
+          "note": "When a timer or round ends, or an event begins"
+        },
+        {
+          "toggle": "home.capture",
+          "on": true,
+          "label": "Microphone and camera in use",
+          "note": "A sign beside the time, and by whom on the panel"
+        },
+        {
+          "text": "home.captureQuiet",
+          "label": "No sign for",
+          "note": "Programs that always listen, with ; between them",
+          "hint": "Discord; Wave Link",
+          "when": { "home.capture": true }
+        },
+        {
+          "number": "home.work",
+          "label": "Work",
+          "usual": 25,
+          "min": 1,
+          "max": 120,
+          "least": 0.01,
+          "limit": 1440,
+          "step": 1,
+          "unit": "minutes",
+          "when": { "home.focus": true }
+        },
+        {
+          "number": "home.rest",
+          "label": "Break",
+          "usual": 5,
+          "min": 1,
+          "max": 60,
+          "least": 0.01,
+          "limit": 1440,
+          "step": 1,
+          "unit": "minutes",
+          "when": { "home.focus": true }
+        },
+        {
+          "number": "home.longRest",
+          "label": "Long break",
+          "usual": 15,
+          "min": 1,
+          "max": 90,
+          "least": 0.01,
+          "limit": 1440,
+          "step": 1,
+          "unit": "minutes",
+          "when": { "home.focus": true }
+        },
+        {
+          "number": "home.rounds",
+          "label": "Rounds until the long break",
+          "usual": 4,
+          "min": 1,
+          "max": 12,
+          "limit": 100,
+          "step": 1,
+          "when": { "home.focus": true }
+        },
+        {
+          "toggle": "home.keepGoing",
+          "label": "Start the next round by itself",
+          "note": "If not, it waits after each break",
+          "when": { "home.focus": true }
+        }
+      ]
+    }
+  }
+}

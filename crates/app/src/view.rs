@@ -1,10 +1,12 @@
 //! The parts on the islands. Each keeps what it shows, and only touches the compositor for what's different.
 
+use quartz_core::widget::Symbol;
 use quartz_core::{
     color::{Rgb, is_steady},
+    flyout::Ink,
     layout::Span,
     presets::Theme,
-    settings::WorkspaceStyle,
+    tabs::Style,
 };
 use quartz_gfx::{
     color, effects,
@@ -287,10 +289,10 @@ impl Pill {
     }
 }
 
-/// How one workspace should look.
+/// How one tab should look.
 #[derive(Clone, Debug, PartialEq)]
-pub struct WorkspaceLook {
-    pub id: String,
+pub struct TabLook {
+    pub key: String,
     pub label: String,
     pub place: Span,
     pub color: Rgb,
@@ -299,8 +301,8 @@ pub struct WorkspaceLook {
     pub dim: bool,
 }
 
-struct WorkspaceView {
-    look: WorkspaceLook,
+struct TabView {
+    look: TabLook,
     root: ContainerVisual,
     x: Sprung,
     /// The middle of its place, which the shape and the name are around.
@@ -310,11 +312,11 @@ struct WorkspaceView {
     label_width: f32,
 }
 
-/// The row of workspaces, in any of neosoft's four styles.
-pub struct Workspaces {
+/// A row of tabs, in any of neosoft's four styles.
+pub struct Tabs {
     root: ContainerVisual,
-    style: WorkspaceStyle,
-    views: Vec<WorkspaceView>,
+    style: Style,
+    views: Vec<TabView>,
     /// The ring of `keys` and the bead of `track`.
     marker: Option<(Pill, Sprung)>,
     /// The inside of the ring.
@@ -322,8 +324,8 @@ pub struct Workspaces {
     groove: Option<Pill>,
 }
 
-impl Workspaces {
-    pub fn new(kit: &Kit, style: WorkspaceStyle, into: &ContainerVisual) -> Result<Self> {
+impl Tabs {
+    pub fn new(kit: &Kit, style: Style, into: &ContainerVisual) -> Result<Self> {
         let root = kit.mover.compositor.CreateContainerVisual()?;
         into.Children()?.InsertAtTop(&root)?;
         Ok(Self {
@@ -336,8 +338,12 @@ impl Workspaces {
         })
     }
 
+    pub fn style(&self) -> Style {
+        self.style
+    }
+
     /// Size and colour of the shape, and the name's colour if it shows.
-    fn shape(&self, kit: &Kit, look: &WorkspaceLook) -> (f32, f32, Rgb, Option<Rgb>) {
+    fn shape(&self, kit: &Kit, look: &TabLook) -> (f32, f32, Rgb, Option<Rgb>) {
         let (bg, tall) = (
             kit.theme.bg,
             kit.painter.px(1.7 * kit.rem / kit.painter.scale),
@@ -345,13 +351,13 @@ impl Workspaces {
         let tint = |part| bg.mix(look.color, part);
         let width = look.place.width;
         match self.style {
-            WorkspaceStyle::Keys => (
+            Style::Keys => (
                 width,
                 tall,
                 tint(if look.hovered { 0.34 } else { 0.24 }),
                 Some(look.color),
             ),
-            WorkspaceStyle::Track => {
+            Style::Track => {
                 // The bead lies under the current one, whose own shape is nothing.
                 let rgb = kit.theme.surface().mix(
                     look.color,
@@ -373,11 +379,11 @@ impl Workspaces {
                     Some(if look.current { bg } else { look.color }),
                 )
             }
-            WorkspaceStyle::String if look.current => (width, tall, look.color, Some(bg)),
-            WorkspaceStyle::String if look.hovered => (0.0, 0.0, look.color, Some(look.color)),
-            WorkspaceStyle::String => (0.65 * kit.rem, 0.65 * kit.rem, look.color, None),
-            WorkspaceStyle::Solid if look.current => (width, tall, look.color, Some(bg)),
-            WorkspaceStyle::Solid => (
+            Style::String if look.current => (width, tall, look.color, Some(bg)),
+            Style::String if look.hovered => (0.0, 0.0, look.color, Some(look.color)),
+            Style::String => (0.65 * kit.rem, 0.65 * kit.rem, look.color, None),
+            Style::Solid if look.current => (width, tall, look.color, Some(bg)),
+            Style::Solid => (
                 width,
                 tall,
                 tint(if look.hovered { 0.32 } else { 0.2 }),
@@ -386,17 +392,12 @@ impl Workspaces {
         }
     }
 
-    pub fn update(
-        &mut self,
-        kit: &Kit,
-        looks: Vec<WorkspaceLook>,
-        leaving: &mut Leaving,
-    ) -> Result<()> {
+    pub fn update(&mut self, kit: &Kit, looks: Vec<TabLook>, leaving: &mut Leaving) -> Result<()> {
         let mover = &kit.mover;
         self.mark(kit, &looks)?;
         let mut before = std::mem::take(&mut self.views);
         for look in looks {
-            let view = match before.iter().position(|view| view.look.id == look.id) {
+            let view = match before.iter().position(|view| view.look.key == look.key) {
                 Some(index) => {
                     let mut view = before.swap_remove(index);
                     if view.look != look {
@@ -414,7 +415,7 @@ impl Workspaces {
         Ok(())
     }
 
-    fn create(&self, kit: &Kit, look: WorkspaceLook) -> Result<WorkspaceView> {
+    fn create(&self, kit: &Kit, look: TabLook) -> Result<TabView> {
         let mover = &kit.mover;
         let compositor = &mover.compositor;
         let root = compositor.CreateContainerVisual()?;
@@ -423,7 +424,7 @@ impl Workspaces {
             Y: kit.height,
         })?;
         let (width, height, rgb, name) = self.shape(kit, &look);
-        let radius = (self.style == WorkspaceStyle::Keys).then_some(0.8 * kit.rem);
+        let radius = (self.style == Style::Keys).then_some(0.8 * kit.rem);
         let pill = Pill::new(kit, width, height, rgb, radius)?;
         let set = compositor.CreatePropertySet()?;
         set.InsertScalar(h!("Middle"), look.place.width / 2.0)?;
@@ -444,7 +445,7 @@ impl Workspaces {
         root.Children()?.InsertAtTop(&label)?;
         self.root.Children()?.InsertAtTop(&root)?;
 
-        let mut view = WorkspaceView {
+        let mut view = TabView {
             x: Sprung::new(root.cast()?, X, look.place.x, mover)?,
             middle: Sprung::new(set.cast()?, h!("Middle"), look.place.width / 2.0, mover)?,
             look,
@@ -464,7 +465,7 @@ impl Workspaces {
         Ok(view)
     }
 
-    fn change(&self, kit: &Kit, view: &mut WorkspaceView, look: WorkspaceLook) -> Result<()> {
+    fn change(&self, kit: &Kit, view: &mut TabView, look: TabLook) -> Result<()> {
         let mover = &kit.mover;
         let (width, height, rgb, name) = self.shape(kit, &look);
         let (_, _, _, name_before) = self.shape(kit, &view.look);
@@ -491,7 +492,7 @@ impl Workspaces {
         Ok(())
     }
 
-    fn name(kit: &Kit, view: &mut WorkspaceView, rgb: Option<Rgb>) -> Result<()> {
+    fn name(kit: &Kit, view: &mut TabView, rgb: Option<Rgb>) -> Result<()> {
         if let Some(rgb) = rgb {
             let text = kit.painter.text(
                 &view.look.label,
@@ -517,12 +518,12 @@ impl Workspaces {
     }
 
     /// The ring or bead at the current one, and the groove under all of them.
-    fn mark(&mut self, kit: &Kit, looks: &[WorkspaceLook]) -> Result<()> {
+    fn mark(&mut self, kit: &Kit, looks: &[TabLook]) -> Result<()> {
         let mover = &kit.mover;
         let (Some(first), Some(last)) = (looks.first(), looks.last()) else {
             return Ok(());
         };
-        if self.style == WorkspaceStyle::Track {
+        if self.style == Style::Track {
             let (x, width) = (
                 first.place.x - 0.15 * kit.rem,
                 last.place.end() - first.place.x + 0.3 * kit.rem,
@@ -543,8 +544,8 @@ impl Workspaces {
         let ring = 0.22 * kit.rem;
         let line = kit.painter.px(0.125 * kit.rem / kit.painter.scale).max(1.0);
         let (out, height, radius) = match self.style {
-            WorkspaceStyle::Keys => (ring, 2.15 * kit.rem, Some(kit.rem)),
-            WorkspaceStyle::Track => (0.0, 1.7 * kit.rem, None),
+            Style::Keys => (ring, 2.15 * kit.rem, Some(kit.rem)),
+            Style::Track => (0.0, 1.7 * kit.rem, None),
             _ => return Ok(()),
         };
         let put = |slot: &mut Option<(Pill, Sprung)>,
@@ -572,7 +573,7 @@ impl Workspaces {
             Ok(())
         };
         put(&mut self.marker, out, height, current.color, radius)?;
-        if self.style == WorkspaceStyle::Keys {
+        if self.style == Style::Keys {
             put(
                 &mut self.hole,
                 out - line,
@@ -637,20 +638,44 @@ impl Label {
     }
 }
 
-/// The weather: a picture of the sky, and how warm it is.
-pub struct Sky {
+/// What a widget's picture is drawn as.
+pub fn symbol(of: Symbol) -> Icon {
+    match of {
+        Symbol::Sky(sky, day) => Icon::Weather(sky, day),
+        Symbol::Up => Icon::Up,
+        Symbol::Down => Icon::Down,
+        Symbol::Spark => Icon::Spark,
+        Symbol::Prompt => Icon::Prompt,
+        Symbol::Gauge => Icon::Gauge,
+        Symbol::Speaker(waves) => Icon::Volume(waves),
+        Symbol::SpeakerOff => Icon::Muted,
+        Symbol::Charging => Icon::Charging,
+        Symbol::NoPointer => Icon::NoPointer,
+        Symbol::Pause => Icon::Pause,
+        Symbol::Microphone => Icon::Microphone,
+        Symbol::Camera => Icon::Camera,
+        Symbol::Timer => Icon::Timer,
+        Symbol::Clock => Icon::Clock,
+        Symbol::Cup => Icon::Cup,
+        Symbol::Target => Icon::Target,
+    }
+}
+
+/// A picture and a few words beside it.
+pub struct Tag {
     icon: SpriteVisual,
-    look: Option<SkyLook>,
+    look: Option<TagLook>,
     label: Label,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct SkyLook {
+pub struct TagLook {
     pub icon: Icon,
     pub text: String,
+    pub ink: Ink,
 }
 
-impl Sky {
+impl Tag {
     const ICON: f32 = 1.6;
     const GAP: f32 = 0.35;
 
@@ -669,11 +694,12 @@ impl Sky {
         })
     }
 
-    pub fn update(&mut self, kit: &Kit, look: SkyLook) -> Result<()> {
-        if self.look.as_ref().map(|look| look.icon) != Some(look.icon) {
+    pub fn update(&mut self, kit: &Kit, look: TagLook) -> Result<()> {
+        let color = look.ink.of(&kit.theme);
+        if self.look.as_ref().map(|look| (look.icon, look.ink)) != Some((look.icon, look.ink)) {
             let size = (Self::ICON * kit.rem).round();
             let surface = kit.painter.surface(size, size, |canvas| {
-                canvas.icon(look.icon, 0.0, 0.0, size, kit.theme.weather)
+                canvas.icon(look.icon, 0.0, 0.0, size, color)
             })?;
             let brush: CompositionBrush = kit.painter.brush(&surface)?.cast()?;
             self.icon.SetBrush(&kit.readable(&brush, false)?)?;
@@ -681,8 +707,7 @@ impl Sky {
             place(&self.icon.cast()?, 0.0, y, size, size)?;
         }
         let x = Self::width(kit.rem, 0.0);
-        self.label
-            .write(kit, &look.text, x, kit.theme.weather, false)?;
+        self.label.write(kit, &look.text, x, color, false)?;
         self.look = Some(look);
         Ok(())
     }
@@ -691,7 +716,7 @@ impl Sky {
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use quartz_core::{presets::PRESETS, weather::Sky as Kind};
+    use quartz_core::{presets::PRESETS, widget::Sky as Kind};
     use windows::{
         UI::Composition::Compositor,
         Win32::System::WinRT::{
@@ -735,22 +760,22 @@ pub mod tests {
     #[test]
     fn parts_change_between_all_their_looks() {
         with_kits(PRESETS.len(), |kit, root, leaving| {
-            for style in WorkspaceStyle::ALL {
-                let mut row = Workspaces::new(kit, *style, root).unwrap();
+            for style in Style::ALL {
+                let mut row = Tabs::new(kit, *style, root).unwrap();
                 for (names, current) in [
                     (&["1", "3"][..], 1),
                     (&["1", "2", "web"], 0),
                     (&["2"], 0),
                     (&[], 0),
                 ] {
-                    let looks = names.iter().enumerate().map(|(index, name)| WorkspaceLook {
-                        id: (*name).into(),
+                    let looks = names.iter().enumerate().map(|(index, name)| TabLook {
+                        key: (*name).into(),
                         label: (*name).into(),
                         place: Span {
                             x: 40.0 * index as f32,
                             width: 35.0,
                         },
-                        color: kit.theme.workspace(name, index),
+                        color: kit.theme.ws[index],
                         current: index == current,
                         hovered: index == 1,
                         dim: index == 2,
@@ -759,7 +784,7 @@ pub mod tests {
                     assert_eq!(row.views.len(), names.len());
                 }
             }
-            let mut sky = Sky::new(kit, root).unwrap();
+            let mut tag = Tag::new(kit, root).unwrap();
             for kind in [
                 Kind::Clear,
                 Kind::Cloudy,
@@ -769,11 +794,12 @@ pub mod tests {
                 Kind::Thunder,
             ] {
                 for day in [true, false] {
-                    let look = SkyLook {
+                    let look = TagLook {
                         icon: Icon::Weather(kind, day),
                         text: format!("{day}"),
+                        ink: Ink::Sky,
                     };
-                    sky.update(kit, look).unwrap();
+                    tag.update(kit, look).unwrap();
                 }
             }
         });

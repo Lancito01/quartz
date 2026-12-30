@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     os::windows::io::AsRawHandle,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command},
     sync::{
         Arc, Mutex, MutexGuard,
@@ -64,6 +64,47 @@ pub fn run_part(name: &str) -> bool {
         println!("left out: {name}");
     }
     run
+}
+
+/// The DLL of a widget in this workspace, built anew if its source changed. In a folder of its own: built with less
+/// turned on than the whole run is, it would replace libraries the run still needs.
+pub fn dll(name: &str) -> PathBuf {
+    let target = Path::new(env!("CARGO_BIN_EXE_quartz")).parent().unwrap();
+    let apart = target.parent().unwrap().join("dropped");
+    let built = Command::new(env!("CARGO"))
+        .args(["build", "-j", "4", "-p", name, "--target-dir"])
+        .arg(&apart)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .status();
+    assert!(built.unwrap().success());
+    apart.join("debug").join(name.replace('-', "_") + ".dll")
+}
+
+/// As someone would, but in one step, so that it's never read half written.
+pub fn drop_in(bar: &Running, name: &str, bytes: &[u8]) {
+    let folder = bar.home.join("widgets");
+    fs::create_dir_all(&folder).unwrap();
+    let new = folder.join("new");
+    fs::write(&new, bytes).unwrap();
+    fs::rename(new, folder.join(name)).unwrap();
+}
+
+/// Says yes on the flyout that asks about widgets, which opens by itself.
+pub fn allow(bar: &Running, name: &str) {
+    let id = format!("{name} Allow");
+    let found = |s: &Value| {
+        s["flyout"]["parts"]
+            .as_array()?
+            .iter()
+            .find(|part| part["id"] == id.as_str())
+            .cloned()
+    };
+    let status = bar.until("the question", |s| found(s).is_some());
+    bar.picture("asked");
+    let [x, y, width, height] = numbers(&found(&status).unwrap()["place"]);
+    let [left, top, ..] = numbers(&status["flyout"]["window"]);
+    let window = handle(&status["flyout"]["handle"]);
+    click_at(window, x + width / 2 - left, y + height / 2 - top);
 }
 
 pub struct Running {
@@ -181,7 +222,7 @@ impl Running {
         all
     }
 
-    /// Changes a setting in the file as `window set` does, without starting a program for it.
+    /// Changes a setting in the file as `quartz set` does, without starting a program for it.
     pub fn set(&self, path: &str, value: &str) {
         let value = serde_json::from_str::<Value>(value).unwrap_or_else(|_| json!(value));
         let file = self.home.join("config.json");
@@ -191,7 +232,7 @@ impl Running {
         fs::rename(new, file).unwrap();
     }
 
-    /// Asks the bar itself, as `window status` does, which a process for each time would make slow.
+    /// Asks the bar itself, as `quartz status` does, which a process for each time would make slow.
     fn try_status(&self) -> Option<Value> {
         let path = self.home.join("status.json");
         _ = fs::remove_file(&path);

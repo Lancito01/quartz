@@ -7,16 +7,19 @@ use crate::hidden::seen_sides;
 use crate::{
     color::theme,
     colors::{self, Colors},
-    events,
-    home::Home,
     keys::Bound,
-    limits,
     presets::{Palette, Picked, Theme},
+    registry,
     tiling::{Exception, Tiling, is_monitor},
+    widget,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::{
+    borrow::Cow,
+    collections::BTreeMap,
+    sync::{Mutex, PoisonError},
+};
 
 macro_rules! choice {
     ($(#[$meta:meta])* $name:ident { $($(#[$inner:meta])* $variant:ident),+ $(,)? }) => {
@@ -66,76 +69,134 @@ choice!(
     }
 );
 choice!(
-    /// How far it is on the flyout: a thin line, one that flows as a wave behind the playhead, or a row of bars.
-    Progress { #[default] Line, Wave, Bars }
-);
-choice!(
     /// When an island fades under the pointer, to see what's behind it.
     HoverFade { Off, #[default] Clickthrough, Always }
 );
-choice!(
-    /// Where the covers are on the flyout: in place of the app's icon, as tall as the texts, or behind all of it.
-    AlbumArt { Off, Small, Large, #[default] Background }
-);
-choice!(WorkspaceStyle {
-    Keys,
-    Track,
-    #[default]
-    String,
-    Solid
-});
-choice!(
-    /// Where the cover shows in full, fading out from there.
-    BarArt { Off, Left, #[default] Right, Center, Full }
-);
-choice!(
-    /// What can be arranged on the bar.
-    Item { #[default] Workspaces, Clock, Media, Volume, Network, Cpu, Memory, Disk, Battery, Weather, Keyboard, Tray, Limits, Power, Gear }
-);
-choice!(
-    /// How the media controls look.
-    MediaStyle {
-        /// In a pill, with the progress around play.
-        Pill,
-        /// Only play, until the pointer is there.
-        Tucked,
-        /// All of it in a capsule that fills up as the track plays.
-        Capsule,
-        /// Only the title, until the pointer is there.
-        #[default] Modern,
-        /// None at all: they're on the flyout.
-        Off,
+/// What can be arranged on the bar: one of Quartz's own sections, or a widget, by a number that stands for its name.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Item(u16);
+
+macro_rules! own {
+    ($($number:literal $name:ident $text:literal),+) => {
+        /// Quartz's own, to `use` by their names alone.
+        #[allow(non_upper_case_globals)]
+        pub mod items {
+            $(pub const $name: super::Item = super::Item($number);)+
+        }
+        #[allow(non_upper_case_globals)]
+        impl Item {
+            $(pub const $name: Item = items::$name;)+
+        }
+        const OWN: &[&str] = &[$($text),+];
+    };
+}
+
+own!(0 Gear "gear");
+
+/// All of them that are there, in the order they're in at first: those that are first, and each other widget after the one it names, or before the
+/// settings button, and those that stay last right before that. Built anew only when other widgets come or go.
+fn all_now() -> &'static [Item] {
+    static ALL: Mutex<Option<(u32, &[Item])>> = Mutex::new(None);
+    let mut all = ALL.lock().unwrap_or_else(PoisonError::into_inner);
+    let changes = registry::changes();
+    if let Some((of, items)) = *all
+        && of == changes
+    {
+        return items;
     }
-);
-choice!(
-    /// Where the clock has a dot, to set it apart from what's next to it.
-    Dot { #[default] None, Before, After, Both }
-);
-choice!(
-    /// Where the calendar starts a week. `Auto` is as Windows is set.
-    FirstDay { #[default] Auto, Monday, Sunday, Saturday }
-);
+    let mut items: Vec<Item> = (0..OWN.len() as u16).map(Item).collect();
+    let mut waiting: Vec<_> = (0..registry::len())
+        .filter_map(|at| Some((Item((OWN.len() + at) as u16), registry::spec(at)?)))
+        .collect();
+    let first: Vec<_> = waiting.extract_if(.., |(_, spec)| spec.first).collect();
+    items.splice(0..0, first.into_iter().map(|one| one.0));
+    let last: Vec<_> = waiting.extract_if(.., |(_, spec)| spec.last).collect();
+    // One may stand after another, which goes in first.
+    loop {
+        let before = waiting.len();
+        waiting.retain(|(item, spec)| {
+            let after = items.iter().position(|other| other.name() == spec.after);
+            after.inspect(|at| items.insert(at + 1, *item)).is_none()
+        });
+        if waiting.len() == before {
+            break;
+        }
+    }
+    for (item, _) in waiting.into_iter().chain(last) {
+        let gear = items.iter().position(|other| *other == Item::Gear);
+        items.insert(gear.unwrap_or(items.len()), item);
+    }
+    let items = items.leak();
+    *all = Some((changes, items));
+    items
+}
+
+impl Item {
+    pub fn all() -> &'static [Item] {
+        all_now()
+    }
+
+    /// As it's in the file.
+    pub fn name(self) -> &'static str {
+        match OWN.get(usize::from(self.0)) {
+            Some(name) => name,
+            None => registry::name(usize::from(self.0) - OWN.len()),
+        }
+    }
+
+    /// What it says of itself, if it's a widget that's there.
+    pub fn widget(self) -> Option<&'static widget::Spec> {
+        registry::spec(usize::from(self.0).checked_sub(OWN.len())?)
+    }
+
+    /// Whether it stays at the end of the bar.
+    pub fn stays_last(self) -> bool {
+        self.widget().is_some_and(|spec| spec.last)
+    }
+
+    /// Whether it's of a widget that isn't there any more, or not yet. It keeps its place, and shows nowhere.
+    pub fn is_gone(self) -> bool {
+        usize::from(self.0) >= OWN.len() && self.widget().is_none()
+    }
+
+    /// One of those there are.
+    pub fn named(name: &str) -> Option<Item> {
+        Item::all().iter().copied().find(|item| item.name() == name)
+    }
+
+    /// The same, or else one that's gone: a name in the file that could be a widget's.
+    pub fn remembered(name: &str) -> Option<Item> {
+        match OWN.iter().position(|own| *own == name) {
+            Some(at) => Some(Item(at as u16)),
+            None => Some(Item((OWN.len() + registry::remember(name)?) as u16)),
+        }
+    }
+}
+
+impl std::fmt::Debug for Item {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        to.write_str(self.name())
+    }
+}
+
+impl Serialize for Item {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for Item {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(from)?;
+        let wrong = || serde::de::Error::custom(format!("unknown variant `{name}`"));
+        Item::remembered(&name).ok_or_else(wrong)
+    }
+}
 choice!(NetworkUnits {
     #[default]
     Bytes,
     Bits
 });
-choice!(TemperatureUnit {
-    #[default]
-    Celsius,
-    Fahrenheit
-});
-choice!(KeyboardFormat {
-    /// Like `EN`.
-    #[default]
-    Language,
-    /// Like `en-US`.
-    Layout
-});
-choice!(
-    /// What the numbers and rings of limits are about.
-    LimitCount { #[default] Left, Used }
-);
 choice!(Animations {
     All,
     #[default]
@@ -143,7 +204,7 @@ choice!(Animations {
     None
 });
 
-/// `true`, `false`, or `"auto"` for whatever fits best: a section shows while there's room, and the clock follows Windows.
+/// `true`, `false`, or `"auto"` for whatever fits best.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Show {
     #[default]
@@ -169,41 +230,6 @@ impl<'de> Deserialize<'de> for Show {
             Value::String(text) if text == "auto" => Ok(Show::Auto),
             _ => Err(serde::de::Error::custom(
                 "it has to be true, false or \"auto\"",
-            )),
-        }
-    }
-}
-
-/// Whether the date is beside the time: `true`, `false`, `"auto"` for while nothing else needs the room, or `"preferred"` for
-/// as long as there's any.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum Date {
-    #[default]
-    Auto,
-    Preferred,
-    Always,
-    Never,
-}
-
-impl Serialize for Date {
-    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Date::Auto => to.serialize_str("auto"),
-            Date::Preferred => to.serialize_str("preferred"),
-            date => to.serialize_bool(*date == Date::Always),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for Date {
-    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        match Value::deserialize(from)? {
-            Value::Bool(true) => Ok(Date::Always),
-            Value::Bool(false) => Ok(Date::Never),
-            Value::String(text) if text == "auto" => Ok(Date::Auto),
-            Value::String(text) if text == "preferred" => Ok(Date::Preferred),
-            _ => Err(serde::de::Error::custom(
-                "it has to be true, false, \"auto\" or \"preferred\"",
             )),
         }
     }
@@ -249,7 +275,7 @@ group!(Bar {
     /// `all`, `primary`, or a name like `\\.\DISPLAY2`.
     monitor: String = "all".into(),
     /// What only the main monitor's bar has, when there's more than one bar.
-    primary_monitor_only: Vec<Item> = vec![Item::Network, Item::Media, Item::Volume],
+    primary_monitor_only: Vec<Item> = vec![Item::remembered("network").expect("a name"), Item::remembered("media").expect("a name"), Item::remembered("volume").expect("a name")],
     /// Keeps other windows off the space of the bar, which changes the screen for every program.
     reserve_space: bool = false,
     /// Lets every click through to what's behind.
@@ -312,129 +338,16 @@ group!(ThemeSettings {
     font_size: f32 = 14.0,
     radius: f32 = 20.0
 });
-group!(Workspaces {
-    style: WorkspaceStyle = WorkspaceStyle::String,
-    /// Narrow buttons. By itself it's when there's no room for wide ones.
-    thin_buttons: Show = Show::Auto,
-    scroll_to_switch: bool = true,
-    dim_empty: bool = true,
-    /// The icons of the shown workspace's windows, beside the workspaces.
-    show_icons: bool = true,
-    /// A click on one of those goes to its window.
-    click_to_focus: bool = true,
-    /// The buttons. Without them the rest stays.
-    show_names: bool = true,
-    /// The map of the windows, which picks a layout.
-    show_layout: bool = true,
-    /// A sign while GlazeWM leaves windows alone.
-    show_paused: bool = true,
-});
-group!(Clock {
-    /// 24 hours, or 12, or as Windows is set.
-    use24h: Show = Show::Auto,
-    show_seconds: bool = false,
-    full_date: Date = Date::Auto,
-    dot: Dot = Dot::None,
-    first_day: FirstDay = FirstDay::Auto,
-    /// ISO weeks, on the calendar.
-    week_numbers: bool = true,
-    /// Whose events are on it: addresses and files of iCalendar, separated by semicolons.
-    calendars: String = String::new(),
-});
-group!(Media {
-    style: MediaStyle = MediaStyle::Modern,
-    equalizer: bool = true,
-    live_equalizer: bool = true,
-    /// The icon of what's playing, before the title.
-    app_icon: bool = true,
-    /// The wheel goes through the players, when there's more than one.
-    scroll_sessions: bool = true,
-    album_art: AlbumArt = AlbumArt::Background,
-    /// The progress on the flyout.
-    progress: Progress = Progress::Line,
-    bar_art: BarArt = BarArt::Right,
-    bar_art_spin: bool = true,
-    /// Spins it for videos too, and not only for music.
-    bar_art_spin_all: bool = false,
-    /// One piece with the clock while they're beside each other, with the cover behind both.
-    join_clock: bool = false,
-});
-group!(Sections {
-    workspaces: Show = Show::Always,
-    media: Show = Show::Auto,
-    volume: Show = Show::Auto,
-    network: Show = Show::Auto,
-    cpu: Show = Show::Auto,
-    memory: Show = Show::Auto,
-    disk: Show = Show::Never,
-    battery: Show = Show::Auto,
-    weather: Show = Show::Auto,
-    keyboard: Show = Show::Never,
-    /// Takes over a part of Windows.
-    tray: Show = Show::Never,
-    limits: Show = Show::Auto,
-    power: Show = Show::Auto,
+group!(
+    /// Whether each is on the bar, where it gives way when there's no room. A file from before can say `"auto"`, which is on.
+    Sections {
+    /// Whether each widget shows, by its name, but for those that always do.
+    #[serde(flatten)]
+    widgets: BTreeMap<String, bool> = switches(),
     /// The button that opens the settings. Right-clicking the bar does that too.
-    gear: Show = Show::Always,
-});
-group!(Cpu {
-    /** The percentage from which it's in its warning colour. */
-    high_usage: f32 = 80.0
-});
-group!(Memory {
-    high_usage: f32 = 80.0
-});
-group!(Disk {
-    mount_point: String = "C:\\".into(),
-    high_usage: f32 = 90.0
-});
-group!(Battery {
-    mid_charge: f32 = 50.0,
-    low_charge: f32 = 20.0
-});
-group!(Network {
-    units: NetworkUnits = NetworkUnits::Bytes,
-    /** Slower than this many KiB/s is dimmed. */
-    dim_below: f32 = 4.0
-});
-group!(Volume {
-    /** What one step of the wheel does, in percent. */
-    scroll_step: f32 = 5.0,
-    /** The slider of the device in use is a wave, and not a thick one. */
-    wave: bool = false
-});
-group!(Weather {
-    /// A city, or coordinates. Nothing is asked for while it's empty and `find_by_ip` is off.
-    place: String = String::new(),
-    /// Lets geojs.io say where this PC's address on the internet is, while no place is set.
-    find_by_ip: bool = false,
-    unit: TemperatureUnit = TemperatureUnit::Celsius
-});
-group!(Keyboard {
-    format: KeyboardFormat = KeyboardFormat::Language
-});
-group!(Limits {
-    count: LimitCount = LimitCount::Left,
-    /** Up to what's left in percent it stands out. */
-    low: f32 = 20.0,
-    /// Whether to read what these programs keep about their limits.
-    claude_app: bool = true,
-    codex: bool = true,
-    /// The owner's own, as JSON. The address is asked every few minutes while something shows it.
-    file: String = String::new(),
-    address: String = String::new(),
-});
-group!(Tray {
-    /// The names of icons, see `tray::keys`: those on the bar, and the order of all.
-    pinned: Vec<String> = Vec::new(),
-    order: Vec<String> = Vec::new(),
-    /** For icons that are all black or all white. */
-    invert_icons: bool = false,
-});
-group!(Power {
-    /** How many seconds restarting and shutting down wait, during which they can be cancelled. 0 doesn't. */
-    delay: f32 = 60.0
-});
+    gear: bool = true,
+}
+);
 group!(Updates {
     /// Asks GitHub once a day whether there's a newer version, and says so.
     check: bool = true
@@ -449,21 +362,9 @@ group!(Settings {
     theme: ThemeSettings = ThemeSettings::default(),
     sections: Sections = Sections::default(),
     arrangement: Arrangement = Arrangement::default(),
-    workspaces: Workspaces = Workspaces::default(),
-    clock: Clock = Clock::default(),
-    media: Media = Media::default(),
-    volume: Volume = Volume::default(),
-    network: Network = Network::default(),
-    cpu: Cpu = Cpu::default(),
-    memory: Memory = Memory::default(),
-    disk: Disk = Disk::default(),
-    battery: Battery = Battery::default(),
-    weather: Weather = Weather::default(),
-    keyboard: Keyboard = Keyboard::default(),
-    tray: Tray = Tray::default(),
-    limits: Limits = Limits::default(),
-    power: Power = Power::default(),
-    home: Home = Home::default(),
+    /// The settings of each widget that has any, under its name.
+    #[serde(flatten)]
+    widgets: BTreeMap<String, Value> = widget_defaults(),
     /// Has GlazeWM keep the windows of each workspace in a layout.
     auto_tiling: bool = false,
     tiling: Tiling = Tiling::default(),
@@ -474,13 +375,113 @@ group!(Settings {
     keys: Keys = Keys::default(),
 });
 
-impl Keyboard {
-    /// How a layout like `en-US` is written.
-    pub fn name(&self, layout: &str) -> String {
-        match self.format {
-            KeyboardFormat::Layout => layout.into(),
-            KeyboardFormat::Language => layout.split('-').next().unwrap_or_default().to_uppercase(),
+fn switches() -> BTreeMap<String, bool> {
+    let all = registry::specs().into_iter().filter(|spec| !spec.always);
+    all.map(|spec| (spec.name.into(), spec.on_at_first))
+        .collect()
+}
+
+impl Sections {
+    /// Whether this widget shows.
+    pub fn of_widget(&self, name: &str) -> bool {
+        self.widgets.get(name).copied().unwrap_or(false)
+    }
+
+    /// The same, but for one that always shows and so has no switch.
+    pub fn on(&self, spec: &crate::widget::Spec) -> bool {
+        spec.always || self.of_widget(spec.name)
+    }
+}
+
+fn widget_defaults() -> BTreeMap<String, Value> {
+    let mut all = BTreeMap::new();
+    let mut theirs = Map::new();
+    for spec in registry::specs() {
+        let mut settings = Map::new();
+        for (key, value) in spec.options.iter().filter_map(|row| row.kind.setting()) {
+            match key.split_once('.') {
+                Some((group, key)) => {
+                    let group = all
+                        .entry(group.to_owned())
+                        .or_insert_with(|| Value::Object(Map::new()));
+                    group[key] = value;
+                }
+                None => _ = settings.insert(key.into(), value),
+            }
         }
+        if settings.is_empty() {
+            continue;
+        }
+        if spec.user.is_some() {
+            theirs.insert(spec.name.into(), settings.into());
+        } else {
+            all.insert(spec.name.to_owned(), settings.into());
+        }
+    }
+    if !theirs.is_empty() {
+        all.insert(THEIRS.to_owned(), theirs.into());
+    }
+    all
+}
+
+/// Where the settings of widgets the owner has dropped in are, each under its name.
+pub const THEIRS: &str = "widgets";
+
+impl Settings {
+    /// The settings of a widget by their keys, if it has any.
+    pub fn options_of(&self, spec: &widget::Spec) -> Option<Cow<'_, Value>> {
+        let own = self.group_of(spec);
+        let keys = spec
+            .options
+            .iter()
+            .filter_map(|row| Some(row.kind.setting()?.0));
+        let mut others = keys.filter(|key| key.contains('.')).peekable();
+        if others.peek().is_none() {
+            return own.map(Cow::Borrowed);
+        }
+        let mut all = own.cloned().unwrap_or_else(|| Value::Object(Map::new()));
+        for key in others {
+            all[key] = self.option_of(spec, key).cloned().unwrap_or_default();
+        }
+        Some(Cow::Owned(all))
+    }
+
+    /// One of them.
+    pub fn option_of(&self, spec: &widget::Spec, key: &str) -> Option<&Value> {
+        match key.split_once('.') {
+            Some((group, key)) => self.widgets.get(group)?.get(key),
+            None => self.group_of(spec)?.get(key),
+        }
+    }
+
+    fn group_of(&self, spec: &widget::Spec) -> Option<&Value> {
+        if spec.user.is_some() {
+            self.widgets.get(THEIRS)?.get(spec.name)
+        } else {
+            self.widgets.get(spec.name)
+        }
+    }
+}
+
+/// Whether a setting that nothing has is of a widget that may be gone, so that there's nothing wrong with it.
+fn of_gone(path: &[String], value: &Value, given: &Map<String, Value>) -> bool {
+    let gone = |name: &String| registry::plain(name) && Item::named(name).is_none();
+    match path {
+        [first, ..] if first == THEIRS => true,
+        [first, name] if first == "sections" => {
+            gone(name) && serde_json::from_value::<Show>(value.clone()).is_ok()
+        }
+        // Those of a built-in one that was taken out: only if the file shows that there was one of that name.
+        [name] => {
+            let shown = given
+                .get("sections")
+                .is_some_and(|all| all.get(name).is_some());
+            let placed = given
+                .get("arrangement")
+                .is_some_and(|all| all.to_string().contains(&format!("\"{name}\"")));
+            value.is_object() && gone(name) && (shown || placed)
+        }
+        _ => false,
     }
 }
 
@@ -553,11 +554,25 @@ impl Settings {
         let (mut given, mut ignored) = from_before(&given).unwrap_or((given, Vec::new()));
         by_theme(&mut given);
         by_progress(&mut given);
-        apply(&mut all, &given, &mut Vec::new(), &mut ignored);
+        by_show(&mut given);
+        apply(&mut all, &given, &given, &mut Vec::new(), &mut ignored);
         let mut settings: Self = serde_json::from_value(all).expect("each value was tried");
         // Only all parts together say how many groups there are.
         let problem = settings.arrangement.repair();
         ignored.extend(problem.map(|problem| format!("arrangement: {problem}")));
+        // A widget that's gone still has its place. A name that's nowhere else is a slip.
+        if let Some(pinned) = settings.bar.pin_to_center.filter(|item| item.is_gone()) {
+            let name = pinned.name();
+            let at = |key: &str| given.get(key).map(Value::to_string).unwrap_or_default();
+            if ![at("arrangement"), at("sections")]
+                .iter()
+                .any(|all| all.contains(&format!("\"{name}\"")))
+            {
+                ignored.push(format!(
+                    "bar.pinToCenter: there's no section called `{name}`"
+                ));
+            }
+        }
         settings.theme.repair();
         // Nor whether colours point back at each other.
         for own in settings.theme.colors.values_mut() {
@@ -582,6 +597,7 @@ impl Settings {
             let mut given = without_gone(given);
             by_theme(&mut given);
             by_progress(&mut given);
+            by_show(&mut given);
             document = Value::Object(given);
         }
         // A colour is one of the theme that's picked.
@@ -594,6 +610,11 @@ impl Settings {
             .as_ref()
             .map(|(preset, name)| format!("theme.colors.{preset}.{name}"));
         let path = full.as_deref().unwrap_or(path);
+        let value = if path.starts_with("sections.") && value == "auto" {
+            true.into()
+        } else {
+            value
+        };
         if virtually_theme(path) {
             let now = Self::read(text).0.theme;
             let mut picked = now.picked();
@@ -676,9 +697,27 @@ impl Settings {
         }
     }
 
+    /// Whether a value of a widget's settings isn't one it takes.
+    fn widget_problem(&self) -> Option<&'static str> {
+        registry::specs().into_iter().find_map(|spec| {
+            spec.options.iter().find_map(|row| {
+                let (key, _) = row.kind.setting()?;
+                let value = self.option_of(spec, key);
+                if value.is_some_and(|value| row.kind.takes(value)) {
+                    return None;
+                }
+                let why = value.and_then(|value| row.kind.wrong(value));
+                Some(why.unwrap_or("it isn't a value this takes"))
+            })
+        })
+    }
+
     fn problem(&self) -> Option<&'static str> {
         let within = |value: f32, low: f32, high: f32| (low..=high).contains(&value);
         let font = &self.theme.font_family;
+        if let Some(problem) = self.widget_problem() {
+            return Some(problem);
+        }
         if font.chars().count() > 100 || font.chars().any(char::is_control) {
             return Some("that's no name of a font");
         }
@@ -690,12 +729,6 @@ impl Settings {
         if unknown(&self.theme.preset) || sides.iter().any(|name| !name.is_empty() && unknown(name))
         {
             Some("no theme has that name")
-        } else if let Err(problem) = limits::path(&self.limits.file) {
-            Some(problem)
-        } else if let Err(problem) = limits::address(&self.limits.address) {
-            Some(problem)
-        } else if let Err(problem) = events::sources(&self.clock.calendars) {
-            Some(problem)
         } else if let Some(problem) = self.tiling.problem() {
             Some(problem)
         } else if !within(self.glass.tint, 0.0, 1.0) {
@@ -707,25 +740,9 @@ impl Settings {
             && within(self.bar.outer_margin_right, 0.0, 2000.0)
             && within(self.theme.font_size, 8.0, 32.0)
             && within(self.theme.radius, 0.0, 50.0)
-            && [
-                self.cpu.high_usage,
-                self.memory.high_usage,
-                self.disk.high_usage,
-                self.battery.mid_charge,
-                self.battery.low_charge,
-                self.limits.low,
-                self.bar.hover_opacity,
-                self.theme.adaptive_threshold,
-            ]
-            .iter()
-            .all(|percent| within(*percent, 0.0, 100.0))
-            && within(self.volume.scroll_step, 1.0, 100.0)
-            && within(self.power.delay, 0.0, 86400.0)
-            && [self.home.work, self.home.rest, self.home.long_rest]
+            && [self.bar.hover_opacity, self.theme.adaptive_threshold]
                 .iter()
-                .all(|minutes| within(*minutes, 0.01, 1440.0))
-            && within(self.home.rounds, 1.0, 100.0)
-            && self.network.dim_below >= 0.0)
+                .all(|percent| within(*percent, 0.0, 100.0)))
         {
             Some("it's out of range")
         } else {
@@ -748,23 +765,10 @@ impl Settings {
         like.auto_tiling = other.auto_tiling;
         like.tiling = other.tiling.clone();
         like.live_window_sizes = other.live_window_sizes;
-        like.volume = other.volume.clone();
-        like.power = other.power.clone();
-        like.limits = other.limits.clone();
-        like.tray = other.tray.clone();
-        like.home = other.home.clone();
+        like.widgets = other.widgets.clone();
         like.updates = other.updates.clone();
-        like.clock = Clock {
-            first_day: other.clock.first_day,
-            week_numbers: other.clock.week_numbers,
-            ..like.clock
-        };
-        like.media = Media {
-            album_art: other.media.album_art,
-            progress: other.media.progress,
-            ..like.media
-        };
-        like == *other
+        // What's one piece is spaced in another way.
+        like == *other && self.joined() == other.joined()
     }
 
     pub fn theme(&self) -> Theme {
@@ -873,10 +877,21 @@ fn by_progress(given: &mut Map<String, Value>) {
     }
 }
 
+/// A section used to show always, only while it fit (`"auto"`), or never. It's on the bar or not now.
+fn by_show(given: &mut Map<String, Value>) {
+    if let Some(Value::Object(sections)) = given.get_mut("sections") {
+        for value in sections.values_mut().filter(|value| *value == "auto") {
+            *value = true.into();
+        }
+    }
+}
+
 /// Puts each given value in `all`, one at a time, and takes back those that don't fit.
 fn apply(
     all: &mut Value,
     given: &Map<String, Value>,
+    // The whole file.
+    file: &Map<String, Value>,
     path: &mut Vec<String>,
     ignored: &mut Vec<String>,
 ) {
@@ -930,7 +945,7 @@ fn apply(
                     let map = all.pointer_mut(parent).and_then(Value::as_object_mut);
                     map.expect("it's always there").insert(key.clone(), none);
                     let before = ignored.len();
-                    apply(all, own, path, ignored);
+                    apply(all, own, file, path, ignored);
                     // With nothing right in it, it isn't there.
                     if ignored.len() > before
                         && all.pointer(&pointer)
@@ -941,8 +956,11 @@ fn apply(
                     }
                 }
             },
+            (None, _) if of_gone(path, value, file) => {}
             (None, _) => ignored.push(format!("{name}: there's no such setting")),
-            (Some(Value::Object(_)), Value::Object(inner)) => apply(all, inner, path, ignored),
+            (Some(Value::Object(_)), Value::Object(inner)) => {
+                apply(all, inner, file, path, ignored)
+            }
             (Some(before), _) => {
                 *all.pointer_mut(&pointer).expect("it was just there") = value.clone();
                 let problem = match serde_json::from_value::<Settings>(all.clone()) {
@@ -959,17 +977,65 @@ fn apply(
     }
 }
 
+/// Built-in widgets that tests name.
+#[cfg(test)]
+pub mod test_items {
+    use super::Item;
+
+    fn named(name: &str) -> Item {
+        Item::named(name).expect("it's built in")
+    }
+
+    pub fn workspaces() -> Item {
+        named("workspaces")
+    }
+
+    pub fn clock() -> Item {
+        named("clock")
+    }
+
+    pub fn media() -> Item {
+        named("media")
+    }
+
+    pub fn cpu() -> Item {
+        named("cpu")
+    }
+
+    pub fn memory() -> Item {
+        named("memory")
+    }
+
+    pub fn disk() -> Item {
+        named("disk")
+    }
+
+    pub fn battery() -> Item {
+        named("battery")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::test_items::cpu;
     use serde_json::json;
+
+    #[test]
+    fn a_pinned_name_that_is_nowhere_is_said() {
+        let (_, ignored) = Settings::read(r#"{"bar":{"pinToCenter":"clokc"}}"#);
+        assert_eq!(
+            ignored,
+            ["bar.pinToCenter: there's no section called `clokc`"]
+        );
+    }
 
     #[test]
     fn a_setting_that_is_gone_is_no_mistake() {
         let old = r#"{"workspaces":{"showDirection":false,"showIcons":false}}"#;
         let (settings, ignored) = Settings::read(old);
         assert!(ignored.is_empty(), "{ignored:?}");
-        assert!(!settings.workspaces.show_icons);
+        assert_eq!(settings.widgets["workspaces"]["showIcons"], false);
         assert!(Settings::edit(old, "skin", json!("glass")).is_ok());
         assert!(Settings::edit("", "workspaces.showDirection", json!(true)).is_err());
         assert!(Settings::edit("", "sections.tiling", json!(true)).is_err());
@@ -984,9 +1050,9 @@ mod tests {
         });
         let (settings, ignored) = Settings::read(&old.to_string());
         assert!(ignored.is_empty(), "{ignored:?}");
-        assert!(!settings.workspaces.show_layout);
-        assert_eq!(settings.sections.disk, Show::Always);
-        assert_eq!(settings.bar.primary_monitor_only, [Item::Cpu]);
+        assert_eq!(settings.widgets["workspaces"]["showLayout"], false);
+        assert!(settings.sections.of_widget("disk"));
+        assert_eq!(settings.bar.primary_monitor_only, [cpu()]);
         assert_eq!(settings.pinned(), None);
         assert_eq!(settings.arrangement.counts(), [1, 1, 0]);
         let same = json!([["workspaces"]]);
@@ -996,32 +1062,22 @@ mod tests {
         assert!(Settings::read(old).1.is_empty());
         let text = Settings::edit(old, "workspaces.showLayout", json!(false)).unwrap();
         let (settings, ignored) = Settings::read(&text);
-        assert!(ignored.is_empty() && !settings.workspaces.show_layout);
-        assert_eq!(settings.arrangement.groups()[0], [Item::Cpu]);
-    }
-
-    #[test]
-    fn a_layout_is_written_short_or_in_full() {
-        let long = Keyboard {
-            format: KeyboardFormat::Layout,
-        };
-        assert_eq!(Keyboard::default().name("pt-BR"), "PT");
-        assert_eq!(long.name("pt-BR"), "pt-BR");
-        assert_eq!(Keyboard::default().name(""), "");
+        assert!(ignored.is_empty() && settings.widgets["workspaces"]["showLayout"] == false);
+        assert_eq!(settings.arrangement.groups()[0], [cpu()]);
     }
 
     #[test]
     fn the_date_has_four_ways() {
         let read = |text: &str| Settings::read(&format!(r#"{{"clock":{{"fullDate":{text}}}}}"#));
-        for (text, date) in [
-            ("true", Date::Always),
-            ("false", Date::Never),
-            (r#""auto""#, Date::Auto),
-            (r#""preferred""#, Date::Preferred),
-        ] {
+        for text in ["true", "false", r#""auto""#, r#""preferred""#] {
             let (settings, ignored) = read(text);
-            assert_eq!((settings.clock.full_date, ignored.len()), (date, 0));
-            assert_eq!(serde_json::to_string(&date).unwrap(), text);
+            assert_eq!(
+                (
+                    settings.widgets["clock"]["fullDate"].to_string().as_str(),
+                    ignored.len()
+                ),
+                (text, 0)
+            );
         }
         assert_eq!(read("7").1.len(), 1);
     }
@@ -1134,9 +1190,31 @@ mod tests {
             (settings.theme.preset.as_str(), settings.theme.radius),
             ("nord", 12.0)
         );
-        assert!(settings.media.bar_art_spin_all && text.contains("mine"));
+        assert!(json!(settings)["media"]["barArtSpinAll"] == true && text.contains("mine"));
         assert_eq!(ignored, ["mine: there's no such setting"]);
         assert!(Settings::edit("", "skin", json!("glass")).is_ok());
+    }
+
+    #[test]
+    fn a_built_in_ones_settings_can_be_under_a_name_from_before() {
+        let clock = Item::named("clock").and_then(Item::widget).unwrap();
+        let (settings, ignored) =
+            Settings::read(r#"{"home":{"work":50,"rest":0},"clock":{"showSeconds":true}}"#);
+        assert_eq!(ignored.len(), 1, "{ignored:?}");
+        assert_eq!(settings.option_of(clock, "home.work"), Some(&json!(50)));
+        let all = settings.options_of(clock).unwrap();
+        assert!(all["home.work"] == 50 && all["home.rest"] == 5.0 && all["showSeconds"] == true);
+        assert_eq!(json!(settings)["home"]["work"], 50);
+        // What's always there has no switch.
+        assert!(
+            !settings.sections.widgets.contains_key("clock")
+                && settings.show_of(clock_item()).is_none()
+        );
+        assert!(settings.sections.on(clock));
+    }
+
+    fn clock_item() -> Item {
+        Item::named("clock").unwrap()
     }
 
     #[test]
@@ -1166,19 +1244,22 @@ mod tests {
     }
 
     #[test]
-    fn sections_are_on_off_or_automatic() {
+    fn a_section_is_on_the_bar_or_not() {
         let (settings, ignored) = Settings::read(
             r#"{"sections":{"cpu":true,"memory":false,"disk":"auto","media":"yes"}}"#,
         );
         assert_eq!(
             (
-                settings.sections.cpu,
-                settings.sections.memory,
-                settings.sections.disk
+                settings.sections.of_widget("cpu"),
+                settings.sections.of_widget("memory"),
+                settings.sections.of_widget("disk")
             ),
-            (Show::Always, Show::Never, Show::Auto)
+            (true, false, true)
         );
-        assert_eq!((settings.sections.media, ignored.len()), (Show::Auto, 1));
+        assert_eq!(
+            (settings.sections.of_widget("media"), ignored.len()),
+            (true, 1)
+        );
     }
 
     #[test]

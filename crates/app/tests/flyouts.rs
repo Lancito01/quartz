@@ -31,7 +31,7 @@ fn bar(more: &[(&str, &str)]) -> Running {
     let mut all = vec![("QUARTZ_PRETEND", "pointer"), ("QUARTZ_DEVICES", DEVICES)];
     all.extend(more);
     let bar = Running::start(1, &all);
-    bar.until("the volume", |s| !s["volume"].is_null());
+    bar.until("the volume", |s| !s["volume"]["percent"].is_null());
     bar.settled();
     bar
 }
@@ -972,6 +972,13 @@ fn the_network_flyout_shows_stand_in_adapters() {
 }
 
 /// Made up: no program, drive or PC of this one is in it.
+/// The sections whose flyout is being read for.
+fn reading(status: &Value) -> Vec<&'static str> {
+    let all = ["cpu", "memory", "disk", "battery"].into_iter();
+    all.filter(|name| status[*name]["reading"] == true)
+        .collect()
+}
+
 #[test]
 fn the_system_flyout_shows_a_stand_in_pc() {
     let _alone = alone();
@@ -1071,7 +1078,7 @@ fn the_system_flyout_shows_a_stand_in_pc() {
             first(s).as_deref() == Some(heading) && text(s, all[own.start].0).is_some()
         });
         assert_eq!(status["flyout"]["kind"], heading);
-        assert_eq!(status["reading"], json!([item]));
+        assert_eq!(reading(&status), [item]);
         for (at, (id, wanted)) in all.iter().enumerate() {
             let wanted = own.contains(&at).then_some(*wanted);
             assert_eq!(text(&status, id).as_deref(), wanted, "{id} of {item}");
@@ -1155,7 +1162,7 @@ fn the_system_flyout_shows_a_stand_in_pc() {
     bar.until("the processor", |s| s["flyout"]["kind"] == "Processor");
     post(bar.main(), WM_HOTKEY, 14, (0, 0));
     bar.until("closed by key", |s| {
-        s["flyout"].is_null() && s["reading"] == json!([])
+        s["flyout"].is_null() && reading(s).is_empty()
     });
     bar.soon("nothing left behind", || bar.status()["leaving"] == 0);
     assert!(!bar.log().contains("failed"), "{}", bar.log());
@@ -1384,6 +1391,17 @@ fn the_limits_flyout_shows_stand_in_accounts() {
     pointer(WM_MOUSEMOVE);
     pointer(WM_MOUSELEAVE);
     bar.picture("bar");
+    // One ring for them all, of the limits that are soonest full again: 62, 7 and 40 left.
+    bar.set("limits.ring", "average");
+    bar.until("one ring", |s| {
+        s["limits"]["rings"] == json!([{"name": "Average", "left": 36, "low": false}])
+    });
+    bar.picture("average");
+    bar.set("limits.ring", "each");
+    bar.until("each again", |s| {
+        s["limits"]["rings"].as_array().unwrap().len() == 3
+    });
+    bar.settled();
 
     let count = |wanted: &str| {
         let (x, _) = bar.middle(Some("limits"));
@@ -1452,7 +1470,7 @@ fn the_limits_flyout_shows_stand_in_accounts() {
     );
     assert_eq!(
         status["limits"]["rings"][1],
-        json!({"name": "Codex", "left": 60, "low": false})
+        json!({"name": "Codex", "left": 100, "low": false})
     );
     key(window, VK_ESCAPE);
     closed(&bar, window);
@@ -1637,6 +1655,11 @@ fn the_calendar_takes_events_of_ones_own() {
         click("event time");
         typed(time);
         click("event repeat 1");
+        // The days of the week come, and what's under them moves down.
+        bar.until("the days", |s| {
+            let parts = s["flyout"]["parts"].as_array();
+            parts.is_some_and(|parts| parts.iter().any(|p| p["id"] == "event weekday 6"))
+        });
         click(&format!("event color {color}"));
     };
 
@@ -1655,6 +1678,13 @@ fn the_calendar_takes_events_of_ones_own() {
     }
     assert_eq!(dots(&bar.status()), 8);
     bar.picture("dots");
+
+    // Giving one up makes the flyout shorter, and nothing of the taller one stays under it.
+    click("add event");
+    bar.until("the editor", |s| !parts(s, "event heading").is_empty());
+    click("event cancel");
+    bar.until("closed", |s| parts(s, "event heading").is_empty());
+    bar.picture("cancelled");
 
     // One of the times is all of them.
     click("event 1 open");
@@ -1744,6 +1774,18 @@ fn the_clock_and_the_music_join_and_clear_glass_is_clear() {
             s["pretended"] == json!(vec!["keys.playPause"; count + 1])
         });
         assert!(status["flyout"].is_null());
+    }
+    // The wheel goes to another player from either, as they're one.
+    for (count, name) in ["clock", "media"].into_iter().enumerate() {
+        let x = match name {
+            "clock" => bar.middle(Some(name)).0 - numbers(&bar.status()["window"])[0],
+            _ => title,
+        };
+        post(bar.input(), WM_MOUSEMOVE, 0, (x, 20));
+        post(bar.input(), WM_MOUSEWHEEL, 120 << 16, (x, 20));
+        bar.until(&format!("another player from the {name}"), |s| {
+            s["pretended"][count + 2] == "another player"
+        });
     }
     // In the center they're one, whichever it's set for.
     let (_, monitor) = monitor();

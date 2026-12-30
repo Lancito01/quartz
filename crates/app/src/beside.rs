@@ -1,4 +1,4 @@
-//! What's beside the workspaces: signs, the modes that are on, and the icons of the open windows.
+//! What's beside the tabs of a widget: signs, the modes that are on, and the icons of the open windows.
 
 use crate::view::{FADE, Kit, Leaving, place};
 use quartz_core::{color::Rgb, layout::Span};

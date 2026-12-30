@@ -1,4 +1,7 @@
-use quartz_core::import::{LARGEST, decode};
+use quartz_core::{
+    import::{LARGEST, decode},
+    settings::Item,
+};
 use quartz_platform::clock;
 use std::{
     fs,
@@ -57,9 +60,13 @@ impl Files {
         fs::rename(new, self.home.join("config.json"))
     }
 
-    /// Timers and the to-do list, which nobody but their owner should see.
-    pub fn at_home(&self) -> PathBuf {
-        self.home.join("home.json")
+    /// Where a built-in widget keeps what it has.
+    pub fn kept(&self, item: Item) -> PathBuf {
+        let name = item
+            .widget()
+            .and_then(|spec| spec.keeps)
+            .unwrap_or(item.name());
+        self.home.join(format!("{name}.json"))
     }
 
     /// The version that was tried last and didn't start.
@@ -78,9 +85,28 @@ impl Files {
         self.home.join("status.json")
     }
 
-    /// What's known of limits that nobody else keeps.
-    pub fn limits(&self) -> PathBuf {
-        self.home.join("limits")
+    /// Where the owner drops widgets in.
+    pub fn widgets(&self) -> PathBuf {
+        self.home.join("widgets")
+    }
+
+    /// The DLLs there, each with its size and when it was written, in the order of their names.
+    pub fn dropped(&self) -> Vec<(PathBuf, u64, Option<std::time::SystemTime>)> {
+        let all = fs::read_dir(self.widgets()).into_iter().flatten().flatten();
+        let mut all: Vec<_> = all
+            .filter(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("dll"))
+            })
+            .filter_map(|entry| {
+                let about = entry.metadata().ok()?;
+                Some((entry.path(), about.len(), about.modified().ok()))
+            })
+            .collect();
+        all.sort();
+        all
     }
 
     pub fn log(&self, line: &str) {
@@ -97,12 +123,13 @@ impl Files {
         }
     }
 
-    /// Calls `changed` when the settings are different, and `other` when the timers and the list may be, from a thread that
-    /// sleeps in between.
+    /// Calls `changed` when the settings are different, and `other` when the file may be that this widget keeps things in and
+    /// others change too, from a thread that sleeps in between.
     pub fn watch(
         &self,
         changed: impl Fn(String) + Send + 'static,
-        other: impl Fn() + Send + 'static,
+        other: impl Fn(Item) + Send + 'static,
+        widgets: impl Fn() + Send + 'static,
     ) {
         let files = self.clone();
         let mut last = self.read_settings();
@@ -110,7 +137,13 @@ impl Files {
             let about = fs::metadata(path).ok()?;
             Some((about.len(), about.modified().ok()?))
         };
-        let mut before = written(self.at_home());
+        let shared = Item::all()
+            .iter()
+            .filter(|item| item.widget().is_some_and(|spec| spec.keeps.is_some()));
+        let mut kept: Vec<_> = shared
+            .map(|item| (*item, written(self.kept(*item))))
+            .collect();
+        let mut dropped = self.dropped();
         // By the text alone, one that's put back right after we've written another would never be seen.
         let mut since = written(self.home.join("config.json"));
         _ = std::thread::Builder::new()
@@ -120,7 +153,8 @@ impl Files {
                 let changes = FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME;
                 let Ok(handle) = FindFirstChangeNotificationW(
                     &HSTRING::from(files.home.as_path()),
-                    false,
+                    // For the folder of widgets.
+                    true,
                     changes,
                 ) else {
                     return;
@@ -136,10 +170,17 @@ impl Files {
                         last.clone_from(&text);
                         changed(text);
                     }
-                    let now = written(files.at_home());
-                    if now != before {
-                        before = now;
-                        other();
+                    for (item, before) in &mut kept {
+                        let now = written(files.kept(*item));
+                        if now != *before {
+                            *before = now;
+                            other(*item);
+                        }
+                    }
+                    let now = files.dropped();
+                    if now != dropped {
+                        dropped = now;
+                        widgets();
                     }
                     if FindNextChangeNotification(handle).is_err() {
                         return;

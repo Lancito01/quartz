@@ -51,6 +51,14 @@ macro_rules! behind {
     };
 }
 
+/// The theme's colour of this name, if it has one.
+pub fn of(theme: &Theme, name: &str) -> Option<Rgb> {
+    NAMES
+        .iter()
+        .find(|named| named.name == name)
+        .map(|named| (named.get)(theme).0)
+}
+
 /// In the order the settings show them.
 pub const NAMES: [Named; 32] = [
     named!("text", "Text", text),

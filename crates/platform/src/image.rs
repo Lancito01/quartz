@@ -54,6 +54,19 @@ impl Picture {
         })
     }
 
+    /// Grey, dark where it was light and the other way round: a map that's behind other things.
+    pub fn dimmed(&self) -> Picture {
+        let mut to = self.clone();
+        for pixel in to.pixels.chunks_exact_mut(4) {
+            let [blue, green, red] = [pixel[0], pixel[1], pixel[2]].map(u32::from);
+            let light = (blue * 7 + green * 72 + red * 21) / 100;
+            // Between 40 and 200, so that the ground stays grey and names stand out.
+            let grey = (200u32.saturating_sub(light * 160 / 255)).min(u32::from(pixel[3])) as u8;
+            pixel[..3].fill(grey);
+        }
+        to
+    }
+
     /// With light and dark turned around, and what can be seen through as it was.
     pub fn inverted(&self) -> Picture {
         let mut to = self.clone();

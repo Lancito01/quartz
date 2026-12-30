@@ -3,37 +3,40 @@
 
 use super::*;
 use crate::access::Node;
-use quartz_core::{flyout::Role, tips};
+use quartz_core::{flyout::Role, tips, widget::Confirm};
+use std::borrow::Cow;
 
 /// What it's about.
 #[derive(Clone, Copy, PartialEq)]
 enum About {
-    HideWorkspaces,
+    /// The widget with the sign that clicks go through, by its title.
+    HideSign(&'static str),
     HideGear,
-    ShowTray,
+    /// A widget that asks before it's shown, with what it asks.
+    Show(&'static Confirm),
 }
 
 impl About {
-    fn title(self) -> &'static str {
+    fn title(self) -> Cow<'static, str> {
         match self {
-            Self::HideWorkspaces => "Hide Workspaces?",
-            Self::HideGear => "Hide the settings button?",
-            Self::ShowTray => "Show the tray?",
+            Self::HideSign(title) => format!("Hide {title}?").into(),
+            Self::HideGear => "Hide the settings button?".into(),
+            Self::Show(ask) => ask.title.into(),
         }
     }
 
     /// What's on the buttons, and what those are called.
     fn names(self) -> [&'static str; 2] {
         match self {
-            Self::HideWorkspaces | Self::HideGear => ["Hide", "Keep"],
-            Self::ShowTray => ["Show", "Leave off"],
+            Self::HideSign(_) | Self::HideGear => ["Hide", "Keep"],
+            Self::Show(ask) => [ask.yes, ask.no],
         }
     }
 
     fn ids(self) -> [&'static str; 2] {
         match self {
-            Self::HideWorkspaces | Self::HideGear => ["question=hide", "question=keep"],
-            Self::ShowTray => ["question=show", "question=keep"],
+            Self::HideSign(_) | Self::HideGear => ["question=hide", "question=keep"],
+            Self::Show(_) => ["question=show", "question=keep"],
         }
     }
 }
@@ -97,16 +100,18 @@ fn wrapped(text: &str, wide: impl Fn(&str) -> Result<f32>, room: f32) -> Result<
 /// What there is to ask about this, if anything.
 fn about(ask: &Ask, settings: &Settings) -> Option<About> {
     let one = |path: &str, value: &Value| match path {
-        "sections.workspaces" if *value == false => {
-            (!settings.is_hidden(Item::Workspaces)).then_some(About::HideWorkspaces)
-        }
         "sections.gear" if *value == false => {
             (!settings.is_hidden(Item::Gear)).then_some(About::HideGear)
         }
-        "sections.tray" if *value != false => {
-            settings.is_hidden(Item::Tray).then_some(About::ShowTray)
+        _ => {
+            let item = Item::named(path.strip_prefix("sections.")?)?;
+            let (spec, hidden) = (item.widget()?, settings.is_hidden(item));
+            if *value == false {
+                return (spec.through && !hidden).then_some(About::HideSign(spec.title));
+            }
+            let ask = spec.confirm.as_ref()?;
+            hidden.then_some(About::Show(ask))
         }
-        _ => None,
     };
     match ask {
         Ask::Set(path, value) => one(path, value),
@@ -124,9 +129,9 @@ impl Panel {
             return Ok(Some(ask));
         };
         let text = match about {
-            About::HideWorkspaces => tips::without_workspaces(&settings.keys, label),
+            About::HideSign(_) => tips::without_sign(&settings.keys, label),
             About::HideGear => tips::WITHOUT_GEAR.into(),
-            About::ShowTray => tips::WITH_TRAY.into(),
+            About::Show(ask) => ask.text.into(),
         };
         let painter = &self.painter;
         let wide = |line: &str| Ok(painter.text(line, SMALL + 0.5, false)?.width / painter.scale);
@@ -281,7 +286,7 @@ impl Panel {
         let title = (TEXT + 1.5, true);
         build.text(
             &root,
-            question.about.title(),
+            &question.about.title(),
             title,
             theme.text,
             (x, top + 9.0),

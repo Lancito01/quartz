@@ -1,6 +1,6 @@
 //! Claude Code's status line, with the real program and a made-up folder.
 
-use quartz_platform::claude_code::ClaudeCode;
+use quartz_widgets::widgets::limits::code::claude_code::ClaudeCode;
 use serde_json::{Value, json};
 use std::{
     fs,

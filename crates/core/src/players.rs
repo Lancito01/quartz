@@ -6,7 +6,7 @@ const PER_SECOND: f64 = 1e7;
 const STALE: i64 = 24 * 3600 * PER_SECOND as i64;
 
 /// How far a player was at one moment, as moments are counted by Windows. Players only say so now and then.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Timeline {
     /// In seconds.
     pub position: f64,
@@ -63,6 +63,11 @@ impl Timeline {
         Some(wait.clamp(least, 5000.0) as u32)
     }
 
+    /// Seconds like `1:05`.
+    pub fn clock(seconds: f64) -> String {
+        clock(seconds)
+    }
+
     /// Like `1:05/3:20`.
     pub fn text(&self, now: i64, playing: bool) -> String {
         format!("{}/{}", clock(self.position(now, playing)), clock(self.end))
@@ -74,7 +79,8 @@ impl Timeline {
     }
 }
 
-pub(crate) fn clock(seconds: f64) -> String {
+/// Like `1:05`.
+fn clock(seconds: f64) -> String {
     let whole = seconds as u64;
     let (hours, minutes, seconds) = (whole / 3600, whole / 60 % 60, whole % 60);
     if hours > 0 {

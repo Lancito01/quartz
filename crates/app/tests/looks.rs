@@ -141,9 +141,21 @@ fn colours_font_warning_export_and_import() {
     // The button that opens this is hidden only after a yes.
     bar.click("page sections");
     bar.until("the sections", |s| has(s, "arrangement=gear"));
-    click(&bar, "arrangement=gear");
-    bar.until("its switch", |s| has(s, "sections.gear=false"));
-    click(&bar, "sections.gear=false");
+    let middle = |name: &str| {
+        let [x, y, width, height] = bar.place(name);
+        (x + width / 2, y + height / 2)
+    };
+    let (from, to) = (middle("arrangement=gear"), middle("hidden.sections"));
+    let drag_post = |message, value, (x, y): (i32, i32)| unsafe {
+        let at = LPARAM(((y as isize & 0xffff) << 16) | (x as isize & 0xffff));
+        PostMessageW(Some(panel), message, WPARAM(value), at).unwrap();
+    };
+    drag_post(WM_LBUTTONDOWN, 1, from);
+    for step in 1..=4 {
+        let at = |from: i32, to: i32| from + (to - from) * step / 4;
+        drag_post(WM_MOUSEMOVE, 1, (at(from.0, to.0), at(from.1, to.1)));
+    }
+    drag_post(WM_LBUTTONUP, 0, to);
     bar.until("the question", |s| has(s, "question=hide"));
     bar.settings_picture("no-gear");
     click(&bar, "question=keep");

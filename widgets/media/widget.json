@@ -1,0 +1,70 @@
+{
+  "title": "Media",
+  "flyout": "Player",
+  "card": true,
+  "icon": [
+    ["arc", 6.5, 17.5, 3, 0, 360],
+    ["arc", 17.5, 15.5, 3, 0, 360],
+    ["line", 9.5, 17.5, 9.5, 5.5, 20.5, 3.5, 20.5, 15.5]
+  ],
+  "after": "clock",
+  "givesWay": "late",
+  "onBar": true,
+  "joins": { "with": "clock", "setting": "joinClock", "called": "music" },
+  "options": {
+    "rows": [
+      {
+        "pick": "style",
+        "of": [["pill", "Pill"], ["tucked", "Tucked"], ["capsule", "Capsule"], ["modern", "Modern"], ["off", "Off"]],
+        "usual": "modern",
+        "label": "Controls"
+      },
+      { "toggle": "appIcon", "on": true, "label": "Icon of the player" },
+      {
+        "toggle": "scrollSessions",
+        "on": true,
+        "label": "Scroll to switch players",
+        "note": "While more than one has something to play"
+      },
+      {
+        "pick": "albumArt",
+        "of": [["off", "Off"], ["small", "Small"], ["large", "Large"], ["background", "Behind"]],
+        "usual": "background",
+        "label": "Cover in the player"
+      },
+      {
+        "pick": "progress",
+        "of": [["line", "Line"], ["wave", "Wave"], ["bars", "Bars"]],
+        "label": "Progress in the player"
+      },
+      { "toggle": "equalizer", "on": true, "label": "Equalizer" },
+      {
+        "toggle": "liveEqualizer",
+        "on": true,
+        "label": "Follow the sound",
+        "note": "Only of the app that's playing",
+        "when": { "equalizer": true }
+      },
+      {
+        "pick": "barArt",
+        "of": [["off", "Off"], ["left", "Left"], ["center", "Center"], ["right", "Right"], ["full", "Full"]],
+        "usual": "right",
+        "label": "Cover",
+        "note": "Where it shows in full, fading out from there"
+      },
+      {
+        "toggle": "barArtSpin",
+        "on": true,
+        "label": "Spin the cover",
+        "note": "While music plays",
+        "when": { "barArt": ["left", "center", "right", "full"] }
+      },
+      {
+        "toggle": "barArtSpinAll",
+        "label": "Spin it for videos too",
+        "when": { "barArt": ["left", "center", "right", "full"], "barArtSpin": true }
+      },
+      { "toggle": "joinClock", "label": "Joined with the clock", "note": "One piece, with the cover behind both" }
+    ]
+  }
+}

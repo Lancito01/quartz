@@ -93,7 +93,7 @@ pub fn preview(tiling: &Tiling, layout: Layout, size: Size) -> Vec<Area> {
 }
 
 /// What the map on the bar shows.
-#[derive(Clone, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct Map {
     /// Each window by its id, or a made-up one for an empty workspace.
     pub windows: Vec<(String, Area)>,
@@ -296,6 +296,7 @@ pub fn sheet(now: &Now) -> Sheet {
                 step: 5.0,
                 page: 10.0,
                 said,
+                still: false,
             }),
             act: Some(Act::MasterSize),
             ..part("master size", rect, look)

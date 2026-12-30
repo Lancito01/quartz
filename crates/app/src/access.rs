@@ -6,7 +6,7 @@
 // Windows' own names, which are matched against.
 #![allow(non_upper_case_globals)]
 
-use quartz_core::flyout::{Role, Slide};
+use quartz_core::flyout::{Role, Slide, Spot};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -297,7 +297,7 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
             (Role::Slider(_), UIA_RangeValuePatternId) => {
                 self.to_interface::<IRangeValueProvider>().into()
             }
-            (Role::Slider(_) | Role::Edit(_), UIA_ValuePatternId) => {
+            (Role::Slider(_) | Role::Disc(_) | Role::Edit(_), UIA_ValuePatternId) => {
                 self.to_interface::<IValueProvider>().into()
             }
             _ => return Err(none()),
@@ -314,7 +314,7 @@ impl IRawElementProviderSimple_Impl for Item_Impl {
                     Role::None | Role::Text => UIA_TextControlTypeId,
                     Role::Button | Role::Toggle(_) => UIA_ButtonControlTypeId,
                     Role::Choice(_) => UIA_RadioButtonControlTypeId,
-                    Role::Slider(_) => UIA_SliderControlTypeId,
+                    Role::Slider(_) | Role::Disc(_) => UIA_SliderControlTypeId,
                     Role::Edit(_) => UIA_EditControlTypeId,
                 }
                 .0
@@ -430,6 +430,7 @@ impl IValueProvider_Impl for Item_Impl {
     fn Value(&self) -> Result<BSTR> {
         self.read(|node| match &node.role {
             Role::Slider(slide) => Some(slide.said.clone().into()),
+            Role::Disc(spot) => Some(spot.said.clone().into()),
             Role::Edit(text) => Some(text.into()),
             _ => None,
         })
@@ -519,6 +520,10 @@ impl Access {
                     (Role::Slider(from), Role::Slider(to)) => {
                         let value = |slide: &Slide| VARIANT::from(f64::from(slide.value));
                         tell(UIA_RangeValueValuePropertyId, value(from), value(to));
+                    }
+                    (Role::Disc(from), Role::Disc(to)) => {
+                        let value = |spot: &Spot| VARIANT::from(BSTR::from(&spot.said));
+                        tell(UIA_ValueValuePropertyId, value(from), value(to));
                     }
                     (Role::Edit(from), Role::Edit(to)) => {
                         let value = |text: &str| VARIANT::from(BSTR::from(text));

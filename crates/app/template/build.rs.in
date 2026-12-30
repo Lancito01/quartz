@@ -1,0 +1,4 @@
+fn main() {
+    // Puts widget.json into the DLL, where Quartz reads it.
+    quartz_widget::pack::manifest("widget.json");
+}

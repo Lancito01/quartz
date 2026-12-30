@@ -1,9 +1,8 @@
-//! What the flyouts of the processor, the memory, the disks and the battery show, read only while they're there. It only asks: no process, drive or setting is touched, and
+//! What flyouts of the PC show, read only while they're there. It only asks: no process, drive or setting is touched, and
 //! nothing takes more rights than any program has.
 
 use quartz_core::{
     load::{Times, processor},
-    settings::Item,
     system::{Battery, Disk, Reading, grouped},
 };
 use std::{
@@ -371,11 +370,19 @@ pub struct Reader {
     fixed: Option<(u32, u32, Option<u32>, String, String)>,
 }
 
+/// What a flyout shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Of {
+    Processor,
+    Memory,
+    Battery,
+}
+
 impl Reader {
-    /// Only what the flyout of this section shows.
-    pub fn read(&mut self, of: Item) -> Reading {
+    /// Only that.
+    pub fn read(&mut self, of: Of) -> Reading {
         match of {
-            Item::Memory => Reading {
+            Of::Memory => Reading {
                 memory: memory(),
                 swap: swap(),
                 processes: grouped(
@@ -385,11 +392,11 @@ impl Reader {
                 ),
                 ..Reading::default()
             },
-            Item::Battery => Reading {
+            Of::Battery => Reading {
                 battery: battery(),
                 ..Reading::default()
             },
-            _ => self.read_processor(),
+            Of::Processor => self.read_processor(),
         }
     }
 
@@ -547,7 +554,7 @@ mod tests {
     #[test]
     fn reads_this_pc() {
         let mut reader = Reader::default();
-        let reading = reader.read(Item::Cpu);
+        let reading = reader.read(Of::Processor);
         assert!((0.0..=100.0).contains(&reading.processor));
         assert!(reading.cores > 0 && reading.threads >= reading.cores);
         assert!(reading.speed.is_some_and(|mhz| mhz > 100));
@@ -555,7 +562,7 @@ mod tests {
         assert!(reading.uptime > 0);
         // All of them are there, also those of the system, and this one with its memory.
         assert!(names(&reading.processes) > 10);
-        let memory = reader.read(Item::Memory);
+        let memory = reader.read(Of::Memory);
         assert!(memory.memory.0 > 0 && memory.memory.0 < memory.memory.1);
         assert!(names(&memory.processes) > 10 && memory.name.is_empty());
         let ours = memory

@@ -1,6 +1,6 @@
 <#
 What a program costs, with everything it started: processor (100% is one core), private memory and graphics card.
-  tools/measure.ps1 window                 tools/measure.ps1 zebar, window, dwm -Seconds 20
+  tools/measure.ps1 quartz                 tools/measure.ps1 zebar, quartz, dwm -Seconds 20
 Several names are measured over the same seconds, so that they can be compared.
 #>
 param([Parameter(Mandatory)][string[]]$Names, [int]$Seconds = 15)

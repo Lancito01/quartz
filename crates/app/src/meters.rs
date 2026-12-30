@@ -1,24 +1,18 @@
-//! Dials with a number under them, and the network's rates.
+//! Dials with a number under them.
 
-use crate::view::{FADE, Kit, place};
+use crate::view::{FADE, Kit, Leaving, arrive, place};
 use quartz_core::{
     color::Rgb,
     flyout::{Ink, grounds},
-    layout::limit_x,
-    limits::{self, Maker},
-    load,
+    layout::ring_x,
     presets::Theme,
-    settings::{Item, NetworkUnits, Settings},
+    widget::{Drawn, Ringed},
 };
 use quartz_gfx::{
     color,
     moves::{OPACITY, X},
     paint::Icon,
     shapes::Ring,
-};
-use quartz_platform::{
-    load::{Load, Network},
-    volume::Level,
 };
 use windows::UI::Composition::{CompositionBrush, ContainerVisual, SpriteVisual, Visual};
 use windows_core::{Interface, Result, h};
@@ -37,132 +31,102 @@ pub struct DialLook {
     /// Whether its number shows.
     pub hovered: bool,
     pub pressed: bool,
-    /// The volume has none, and the power button only while something is coming.
+    /// A bare picture has none, and a button only while something is coming.
     pub ring: bool,
     /// Its colour says that something is up, which it keeps where the rest is in the ink of the texts.
     pub alert: bool,
 }
 
 impl DialLook {
-    /// How an item with a dial looks now. None for the others, and for what isn't there.
-    pub fn of(
-        item: Item,
-        theme: &Theme,
-        settings: &Settings,
-        load: &Load,
-        volume: Option<Level>,
-        (hovered, pressed): (bool, bool),
-    ) -> Option<Self> {
-        let usage = |icon, percent: u8, high: f32, usual, warning| {
-            let over = f32::from(percent) >= high;
-            (icon, percent, if over { warning } else { usual }, over)
-        };
-        let (icon, percent, color, alert) = match item {
-            Item::Cpu => usage(
-                Icon::Processor,
-                load.processor,
-                settings.cpu.high_usage,
-                theme.cpu,
-                theme.cpu_high_usage,
-            ),
-            Item::Memory => usage(
-                Icon::Memory,
-                load.memory,
-                settings.memory.high_usage,
-                theme.memory,
-                theme.memory_high_usage,
-            ),
-            Item::Disk => usage(
-                Icon::Disk,
-                load.disk,
-                settings.disk.high_usage,
-                theme.disk,
-                theme.disk_high_usage,
-            ),
-            Item::Battery => {
-                let (charge, charging) = load.battery?;
-                let (color, alert) = match f32::from(charge) {
-                    _ if charging => (theme.battery_good, false),
-                    charge if charge <= settings.battery.low_charge => (theme.battery_low, true),
-                    charge if charge <= settings.battery.mid_charge => (theme.battery_mid, true),
-                    _ => (theme.battery_good, false),
-                };
-                (
-                    if charging {
-                        Icon::Charging
-                    } else {
-                        Icon::Battery
-                    },
-                    charge,
-                    color,
-                    alert,
-                )
-            }
-            Item::Volume => {
-                let Level { percent, muted } = volume?;
-                let icon = match percent {
-                    _ if muted => Icon::Muted,
-                    0 => Icon::Muted,
-                    1..=33 => Icon::Volume(0),
-                    34..=66 => Icon::Volume(1),
-                    _ => Icon::Volume(2),
-                };
-                // As plain as the text, so that it doesn't read as a warning. Muted is worth one.
-                let color = if muted {
-                    Ink::Start.on(theme, &grounds(theme, None))
-                } else {
-                    theme.text
-                };
-                (icon, percent, color, muted)
-            }
-            _ => return None,
-        };
-        Some(Self {
-            icon,
-            color,
-            percent,
-            number: percent,
-            // Muted, it stays the crossed speaker, or nobody would see what their click did.
-            hovered: hovered && !(item == Item::Volume && volume.is_some_and(|level| level.muted)),
-            pressed: pressed && item == Item::Volume,
-            ring: item != Item::Volume,
-            alert,
-        })
-    }
-
-    /// What's left of the plan of an account, which is quiet until that's little.
-    pub fn limit(theme: &Theme, ring: &limits::Ring, used: bool, hovered: bool) -> Self {
+    /// One ring of several, which is quiet until it stands out.
+    pub fn ringed(theme: &Theme, one: &Ringed, hovered: bool) -> Self {
         Self {
-            icon: match ring.maker {
-                Maker::Claude => Icon::Spark,
-                Maker::Codex => Icon::Prompt,
-                Maker::Own => Icon::Gauge,
-            },
-            color: if ring.low {
+            icon: crate::view::symbol(one.symbol),
+            color: if one.alert {
                 theme.cpu_high_usage
             } else {
                 theme.text.mix(theme.bg, 0.2)
             },
-            percent: ring.left,
-            number: if used { 100 - ring.left } else { ring.left },
+            percent: one.percent,
+            number: one.number,
             hovered,
             pressed: false,
             ring: true,
-            alert: ring.low,
+            alert: one.alert,
         }
     }
 
-    /// The power button, with a ring that gets empty until what's `coming` is there.
+    /// A widget's ring in a colour of the theme by its name.
+    pub fn gauge(
+        theme: &Theme,
+        icon: Icon,
+        color: &str,
+        (percent, alert): (u8, bool),
+        hovered: bool,
+    ) -> Self {
+        Self {
+            icon,
+            color: quartz_core::colors::of(theme, color).unwrap_or(theme.memory),
+            percent,
+            number: percent,
+            hovered,
+            pressed: false,
+            ring: true,
+            alert,
+        }
+    }
+
+    /// A widget's ring, with its color, how full it is and its number.
+    pub fn widget(
+        theme: &Theme,
+        icon: Drawn,
+        (color, percent, number): (Option<Rgb>, u8, u8),
+        (hovered, pressed): (bool, bool),
+    ) -> Self {
+        Self {
+            icon: Icon::Drawn(icon),
+            color: color.unwrap_or(theme.memory),
+            percent,
+            number,
+            hovered,
+            pressed,
+            ring: true,
+            alert: false,
+        }
+    }
+
+    /// A widget's picture without a ring.
+    pub fn bare(
+        theme: &Theme,
+        icon: Icon,
+        (number, ink, alert): (u8, Ink, bool),
+        (hovered, pressed): (bool, bool),
+    ) -> Self {
+        Self {
+            icon,
+            color: match ink {
+                Ink::Text => theme.text,
+                other => other.on(theme, &grounds(theme, None)),
+            },
+            percent: number,
+            number,
+            hovered: hovered && !alert,
+            pressed,
+            ring: false,
+            alert,
+        }
+    }
+
     pub fn gear(theme: &Theme, pressed: bool) -> Self {
         Self {
-            icon: Icon::Gear,
-            ..Self::power(theme, None, pressed)
+            ..Self::button(theme, Icon::Gear, None, pressed)
         }
     }
 
-    pub fn power(theme: &Theme, coming: Option<u8>, pressed: bool) -> Self {
+    /// A button, with a ring that gets empty until what's `coming` is there.
+    pub fn button(theme: &Theme, icon: Icon, coming: Option<u8>, pressed: bool) -> Self {
         Self {
-            icon: Icon::Power,
+            icon,
             color: if coming.is_some() {
                 theme.accent
             } else {
@@ -178,7 +142,7 @@ impl DialLook {
     }
 }
 
-/// One for each account.
+/// Several side by side.
 pub struct Dials {
     root: ContainerVisual,
     all: Vec<(ContainerVisual, Dial)>,
@@ -194,7 +158,7 @@ impl Dials {
         })
     }
 
-    pub fn update(&mut self, kit: &Kit, looks: Vec<DialLook>) -> Result<()> {
+    pub fn update(&mut self, kit: &Kit, looks: Vec<DialLook>, leaving: &mut Leaving) -> Result<()> {
         while self.all.len() > looks.len()
             && let Some((gone, _)) = self.all.pop()
         {
@@ -202,12 +166,12 @@ impl Dials {
         }
         for (at, look) in looks.into_iter().enumerate() {
             if let Some((_, dial)) = self.all.get_mut(at) {
-                dial.update(kit, look)?;
+                dial.update(kit, look, leaving)?;
                 continue;
             }
             let place = kit.mover.compositor.CreateContainerVisual()?;
             place.SetOffset(Vector3 {
-                X: limit_x(kit.rem, at).round(),
+                X: ring_x(kit.rem, at).round(),
                 Y: 0.0,
                 Z: 0.0,
             })?;
@@ -227,6 +191,8 @@ pub struct Dial {
     /// All of it, which gives way under a press.
     middle: ContainerVisual,
     face: ContainerVisual,
+    /// The ring and the icon, in one colour. Another colour is another of these, faded in over it.
+    layer: ContainerVisual,
     ring: Option<Ring>,
     /// What the ring is seen in, which is another visual than its own where it's in the ink of the texts.
     ringed: Option<Visual>,
@@ -250,8 +216,7 @@ impl Dial {
         let face = compositor.CreateContainerVisual()?;
         face.SetSize(Vector2 { X: size, Y: size })?;
         middle.Children()?.InsertAtTop(&face)?;
-        let icon = compositor.CreateSpriteVisual()?;
-        face.Children()?.InsertAtTop(&icon)?;
+        let (layer, icon) = Self::layer(kit, &face, size)?;
         let number = compositor.CreateSpriteVisual()?;
         middle.Children()?.InsertAtTop(&number)?;
         let mut dial = Self {
@@ -259,29 +224,43 @@ impl Dial {
             size,
             middle,
             face,
+            layer,
             ring: None,
             ringed: None,
             icon,
             number,
         };
-        dial.set_ring(kit)?;
+        dial.set_ring(kit, 0)?;
         dial.draw_icon(kit)?;
         dial.draw_number(kit)?;
         dial.swap(kit, false)?;
         Ok(dial)
     }
 
-    /// Puts the ring there, or takes it away.
-    fn set_ring(&mut self, kit: &Kit) -> Result<()> {
+    fn layer(
+        kit: &Kit,
+        face: &ContainerVisual,
+        size: f32,
+    ) -> Result<(ContainerVisual, SpriteVisual)> {
+        let layer = kit.mover.compositor.CreateContainerVisual()?;
+        layer.SetSize(Vector2 { X: size, Y: size })?;
+        face.Children()?.InsertAtTop(&layer)?;
+        let icon = kit.mover.compositor.CreateSpriteVisual()?;
+        layer.Children()?.InsertAtTop(&icon)?;
+        Ok((layer, icon))
+    }
+
+    /// Puts the ring there, filled from `from` percent on, or takes it away.
+    fn set_ring(&mut self, kit: &Kit, from: u8) -> Result<()> {
         self.ring = None;
         if let Some(seen) = self.ringed.take() {
-            self.face.Children()?.Remove(&seen)?;
+            self.layer.Children()?.Remove(&seen)?;
         }
         if self.look.ring {
             let (into, mirror) = if self.look.alert {
-                (self.face.clone(), None)
+                (self.layer.clone(), None)
             } else {
-                kit.mirror(&self.face, self.size, self.size, false)?
+                kit.mirror(&self.layer, self.size, self.size, false)?
             };
             let mut ring = Ring::new(
                 &kit.mover,
@@ -292,7 +271,9 @@ impl Dial {
                 color(kit.theme.text, 0.17),
                 color(self.look.color, 1.0),
             )?;
-            ring.fill(f32::from(self.look.percent) / 100.0, true, &kit.mover)?;
+            ring.start_at(f32::from(from) / 100.0)?;
+            let slowly = from == 0 || kit.ambient && self.look.percent.abs_diff(from) >= EASE_FROM;
+            ring.fill(f32::from(self.look.percent) / 100.0, slowly, &kit.mover)?;
             self.ringed = Some(match &mirror {
                 Some(mirror) => mirror.visual().cast()?,
                 None => ring.visual.cast()?,
@@ -302,28 +283,81 @@ impl Dial {
         Ok(())
     }
 
-    pub fn update(&mut self, kit: &Kit, look: DialLook) -> Result<()> {
+    /// Another layer in the new colour takes the place of the one there, with its ring as full as that was, and fades
+    /// over it while things move by themselves.
+    fn recolor(&mut self, kit: &Kit, before: &DialLook, leaving: &mut Leaving) -> Result<()> {
+        let percent = f32::from(self.look.percent) / 100.0;
+        // The old one goes on to the new reading, under the new one.
+        if let Some(ring) = &mut self.ring {
+            ring.fill(percent, kit.ambient, &kit.mover)?;
+        }
+        let (layer, icon) = Self::layer(kit, &self.face, self.size)?;
+        let old = std::mem::replace(&mut self.layer, layer);
+        self.icon = icon;
+        (self.ring, self.ringed) = (None, None);
+        self.set_ring(kit, before.percent)?;
+        self.draw_icon(kit)?;
+        self.take_over(kit, &self.face, old.cast()?, &self.layer.cast()?, leaving)?;
+        // Nobody sees the number until it's hovered, and `swap` brings it then.
+        if self.look.hovered && before.hovered {
+            let number = kit.mover.compositor.CreateSpriteVisual()?;
+            self.middle.Children()?.InsertAtTop(&number)?;
+            let old = std::mem::replace(&mut self.number, number);
+            self.draw_number(kit)?;
+            self.number.SetOffset(old.Offset()?)?;
+            self.swap(kit, false)?;
+            self.take_over(
+                kit,
+                &self.middle,
+                old.cast()?,
+                &self.number.cast()?,
+                leaving,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn take_over(
+        &self,
+        kit: &Kit,
+        from: &ContainerVisual,
+        old: Visual,
+        new: &Visual,
+        leaving: &mut Leaving,
+    ) -> Result<()> {
+        if kit.ambient {
+            arrive(new, &kit.mover)?;
+            leaving.add(from, old, &kit.mover)
+        } else {
+            from.Children()?.Remove(&old)
+        }
+    }
+
+    pub fn update(&mut self, kit: &Kit, look: DialLook, leaving: &mut Leaving) -> Result<()> {
         if look == self.look {
             return Ok(());
         }
         let before = std::mem::replace(&mut self.look, look);
-        let ringed = (self.look.ring, self.look.alert) != (before.ring, before.alert);
+        let ringed = self.look.ring != before.ring;
+        let recolored =
+            !ringed && (self.look.color, self.look.alert) != (before.color, before.alert);
         if ringed {
-            self.set_ring(kit)?;
+            self.set_ring(kit, 0)?;
+        } else if recolored {
+            self.recolor(kit, &before, leaving)?;
         }
         let look = &self.look;
-        if let Some(ring) = &mut self.ring {
+        if let Some(ring) = &mut self.ring
+            && !recolored
+        {
             ring.fill(
                 f32::from(look.percent) / 100.0,
                 kit.ambient && look.percent.abs_diff(before.percent) >= EASE_FROM,
                 &kit.mover,
             )?;
-            if look.color != before.color {
-                ring.paint(color(look.color, 1.0))?;
-            }
         }
         let (redrawn, renumbered, swapped) = (
-            ringed || (look.icon, look.color) != (before.icon, before.color),
+            ringed || !recolored && look.icon != before.icon,
             look.number != before.number,
             look.hovered != before.hovered,
         );
@@ -425,231 +459,82 @@ impl Dial {
     }
 }
 
-/// How one of the two rates looks: the number, its unit, and whether hardly anything goes on.
-type Rate = (String, &'static str, bool);
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct RatesLook {
-    pub rates: [Rate; 2],
-}
-
-impl RatesLook {
-    pub fn of(settings: &Settings, network: &Network) -> Self {
-        let rates = [network.down, network.up].map(|bytes| {
-            let (number, unit) = load::rate(bytes, settings.network.units);
-            (
-                number,
-                unit,
-                bytes < f64::from(settings.network.dim_below) * 1024.0,
-            )
-        });
-        Self { rates }
-    }
-}
-
-struct RateView {
-    root: ContainerVisual,
-    number: SpriteVisual,
-    unit: SpriteVisual,
-}
-
-pub struct Rates {
-    look: Option<RatesLook>,
-    views: [RateView; 2],
-    widths: Widths,
-}
-
-/// In screen pixels. Both rates always have room for the widest, so that nothing moves as they change.
-#[derive(Clone, Copy)]
-struct Widths {
-    arrow: f32,
-    number: f32,
-    unit: f32,
-    gap: f32,
-}
-
-impl Widths {
-    fn new(kit: &Kit, units: NetworkUnits) -> Result<Self> {
-        let rem = kit.rem / kit.painter.scale;
-        let widest = match units {
-            NetworkUnits::Bytes => "MiB/s",
-            NetworkUnits::Bits => "Mb/s",
-        };
-        Ok(Self {
-            arrow: (0.95 * kit.rem).round(),
-            number: kit.painter.text("8.88", rem, false)?.width.ceil(),
-            unit: kit.painter.text(widest, 0.8 * rem, false)?.width.ceil(),
-            gap: (0.2 * kit.rem).round(),
-        })
-    }
-
-    fn rate(self) -> f32 {
-        self.arrow + self.number + self.unit + 2.0 * self.gap
-    }
-
-    /// Where a rate starts.
-    fn start(self, index: usize, kit: &Kit) -> f32 {
-        index as f32 * (self.rate() + (0.5 * kit.rem).round())
-    }
-}
-
-impl Rates {
-    pub fn width(kit: &Kit, units: NetworkUnits) -> Result<f32> {
-        let widths = Widths::new(kit, units)?;
-        Ok(widths.start(1, kit) + widths.rate())
-    }
-
-    pub fn new(kit: &Kit, into: &ContainerVisual, units: NetworkUnits) -> Result<Self> {
-        let compositor = &kit.mover.compositor;
-        let widths = Widths::new(kit, units)?;
-        let sprite = |into: &ContainerVisual| -> Result<SpriteVisual> {
-            let visual = compositor.CreateSpriteVisual()?;
-            into.Children()?.InsertAtTop(&visual)?;
-            Ok(visual)
-        };
-        let view = |index: usize, arrow: Icon| -> Result<RateView> {
-            let root = compositor.CreateContainerVisual()?;
-            place(
-                &root.cast()?,
-                widths.start(index, kit),
-                0.0,
-                widths.rate(),
-                kit.height,
-            )?;
-            into.Children()?.InsertAtTop(&root)?;
-            let visual = sprite(&root)?;
-            Self::draw(kit, &visual, arrow, widths.arrow, kit.theme.network)?;
-            Ok(RateView {
-                number: sprite(&root)?,
-                unit: sprite(&root)?,
-                root,
-            })
-        };
-        let views = [view(0, Icon::Down)?, view(1, Icon::Up)?];
-        Ok(Self {
-            look: None,
-            views,
-            widths,
-        })
-    }
-
-    fn draw(kit: &Kit, visual: &SpriteVisual, icon: Icon, size: f32, rgb: Rgb) -> Result<()> {
-        let surface = kit
-            .painter
-            .surface(size, size, |canvas| canvas.icon(icon, 0.0, 0.0, size, rgb))?;
-        let brush: CompositionBrush = kit.painter.brush(&surface)?.cast()?;
-        visual.SetBrush(&kit.readable(&brush, false)?)?;
-        place(
-            &visual.cast()?,
-            0.0,
-            ((kit.height - size) / 2.0).round(),
-            size,
-            size,
-        )
-    }
-
-    pub fn update(&mut self, kit: &Kit, look: RatesLook) -> Result<()> {
-        let before = self.look.replace(look);
-        let Some(look) = &self.look else {
-            return Ok(());
-        };
-        let write =
-            |visual: &SpriteVisual, text: &str, size: f32, x: f32, down: f32| -> Result<()> {
-                let laid = kit
-                    .painter
-                    .text(text, size * kit.rem / kit.painter.scale, false)?;
-                let brush: CompositionBrush = kit.painter.text_brush(&laid, kit.theme.text)?;
-                visual.SetBrush(&kit.readable(&brush, false)?)?;
-                let y = ((kit.height - laid.height) / 2.0 + down).round();
-                let x = if size == 1.0 { x - laid.width } else { x };
-                place(&visual.cast()?, x.round(), y, laid.width, laid.height)
-            };
-        let end = self.widths.arrow + self.widths.gap + self.widths.number;
-        for (index, (view, rate)) in self.views.iter().zip(&look.rates).enumerate() {
-            let before = before.as_ref().map(|before| &before.rates[index]);
-            if before.map(|before| &before.0) != Some(&rate.0) {
-                write(&view.number, &rate.0, 1.0, end, 0.0)?;
-            }
-            if before.map(|before| before.1) != Some(rate.1) {
-                write(
-                    &view.unit,
-                    rate.1,
-                    0.8,
-                    end + self.widths.gap,
-                    0.08 * kit.rem,
-                )?;
-            }
-            if before.map(|before| before.2) != Some(rate.2) {
-                kit.mover.ease(
-                    &view.root.cast()?,
-                    OPACITY,
-                    if rate.2 { 0.5 } else { 1.0 },
-                    FADE,
-                )?;
-            }
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::view::tests::with_kits;
+    use quartz_core::{presets::PRESETS, settings::Settings};
 
-    #[test]
-    fn the_volume_is_plain_until_muted() {
-        let (settings, load) = (Settings::default(), Load::default());
-        for theme in &quartz_core::presets::PRESETS {
-            let color = |percent, muted| {
-                let level = Some(Level { percent, muted });
-                let off = (false, false);
-                let look = DialLook::of(Item::Volume, theme, &settings, &load, level, off);
-                look.unwrap().color
-            };
-            assert_eq!(
-                [color(40, false), color(0, false)],
-                [theme.text; 2],
-                "{}",
-                theme.name
-            );
-            let muted = color(40, true);
-            assert!(muted.contrast(theme.bg) >= 4.5, "{}: {muted:?}", theme.name);
-        }
-        let tau = quartz_core::color::theme("tau").unwrap();
-        let level = Some(Level {
-            percent: 40,
-            muted: true,
-        });
-        let off = (false, false);
-        let look = DialLook::of(Item::Volume, tau, &settings, &load, level, off).unwrap();
-        assert_ne!(look.color, tau.text);
+    /// A widget's picture without a ring, as for a volume.
+    fn bare(theme: &Theme, ink: Ink, alert: bool, touched: (bool, bool)) -> DialLook {
+        DialLook::bare(theme, Icon::Muted, (40, ink, alert), touched)
     }
 
     #[test]
-    fn muting_shows_under_the_pointer() {
-        let look = |muted, hovered| {
-            let level = Some(Level { percent: 40, muted });
-            let settings = Settings::default();
-            let load = Load::default();
-            let theme = settings.theme();
-            DialLook::of(
-                Item::Volume,
-                &theme,
-                &settings,
-                &load,
-                level,
-                (hovered, true),
-            )
-            .unwrap()
-        };
+    fn a_bare_picture_is_plain_unless_an_ink_is_named() {
+        for theme in &quartz_core::presets::PRESETS {
+            assert_eq!(
+                bare(theme, Ink::Text, false, (false, false)).color,
+                theme.text,
+                "{}",
+                theme.name
+            );
+            let marked = bare(theme, Ink::Start, true, (false, false)).color;
+            assert!(
+                marked.contrast(theme.bg) >= 4.5,
+                "{}: {marked:?}",
+                theme.name
+            );
+        }
+        let tau = quartz_core::color::theme("tau").unwrap();
+        assert_ne!(bare(tau, Ink::Start, true, (false, false)).color, tau.text);
+    }
+
+    #[test]
+    fn what_is_up_shows_under_the_pointer() {
+        let settings = Settings::default();
+        let theme = settings.theme();
+        let look = |alert, hovered| bare(&theme, Ink::Text, alert, (hovered, true));
         assert!(look(false, true).hovered && !look(false, false).hovered);
         // The number would hide it.
-        assert!(!look(true, true).hovered && look(true, true).icon == Icon::Muted);
-        assert!(look(true, true).pressed);
-        // A click does nothing there, so it doesn't look like it.
-        let settings = Settings::default();
-        let (theme, load) = (settings.theme(), Load::default());
-        let cpu = DialLook::of(Item::Cpu, &theme, &settings, &load, None, (true, true));
-        assert!(!cpu.unwrap().pressed);
+        assert!(!look(true, true).hovered);
+        assert!(look(true, true).pressed && !look(true, true).ring);
+        // A click does nothing on a widget's, so it doesn't look like it.
+        assert!(!DialLook::gauge(&theme, Icon::Memory, "memory", (5, false), true).pressed);
+    }
+
+    #[test]
+    fn another_colour_leaves_the_ring_as_full_as_it_was() {
+        with_kits(PRESETS.len().min(2), |kit, root, leaving| {
+            let at = |percent, alert| DialLook {
+                percent,
+                number: percent,
+                alert,
+                color: if alert {
+                    kit.theme.memory_high_usage
+                } else {
+                    kit.theme.memory
+                },
+                ..DialLook::ringed(
+                    &kit.theme,
+                    &Ringed {
+                        symbol: quartz_core::widget::Symbol::Gauge,
+                        percent,
+                        number: percent,
+                        alert,
+                    },
+                    false,
+                )
+            };
+            let mut dial = Dial::new(kit, root, at(79, false)).unwrap();
+            for (percent, alert, from) in [(81, true, 0.79), (78, false, 0.81)] {
+                dial.update(kit, at(percent, alert), leaving).unwrap();
+                let ring = dial.ring.as_ref().unwrap();
+                assert!((ring.set_at().unwrap() - from).abs() < 0.001);
+                assert_eq!(ring.part(), f32::from(percent) / 100.0);
+            }
+            // The two old colours, fading.
+            assert_eq!(leaving.len(), 2);
+        });
     }
 }

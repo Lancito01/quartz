@@ -73,6 +73,9 @@ $look = 'bar.direction=bottom', 'skin=glass', 'glass.tint=0.55', 'media.joinCloc
         & "$PSScriptRoot\flyout.ps1" "$Out\home.png" -Section clock -Today 2026-12-31 -Kept "$temp\home.json" -Set $all @standins
         & "$PSScriptRoot\flyout.ps1" "$Out\volume.png" -Section volume -Set $all @standins
         & "$PSScriptRoot\flyout.ps1" "$Out\system.png" -Section cpu -Set $all @standins
+        # A city that's nobody's here, with its real weather and map.
+        $there = 'bar.direction=bottom', 'skin=glass', 'glass.tint=0.55', 'theme.preset=catppuccin-mocha', 'weather.place=London', 'arrangement={"left":null,"middle":[["clock"],["weather"],["power"]],"right":null}'
+        & "$PSScriptRoot\flyout.ps1" "$Out\weather.png" -Section weather -Set $there -Wait 6000 -Exe $Exe
     } finally { Stop-Process -Id $back.Id; [void]$back.WaitForExit(5000) }
 }
 Remove-Item -Recurse $temp

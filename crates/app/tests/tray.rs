@@ -99,7 +99,7 @@ fn icons_are_clicked_pinned_and_dragged() {
             ("QUARTZ_TRAY", file.to_str().unwrap()),
         ],
     );
-    bar.until("the bar", |s| !s["volume"].is_null());
+    bar.until("the bar", |s| !s["volume"]["percent"].is_null());
     // It's off, so nothing reads along.
     assert_eq!(bar.status()["trayIcons"]["on"], false);
     let saved = |path: &str| {
@@ -119,7 +119,7 @@ fn icons_are_clicked_pinned_and_dragged() {
     let mail = on_bar(&status, "pin mail");
     let at = (mail as i32 - left, tall / 2);
     post(input, WM_MOUSEMOVE, at);
-    let status = bar.until("the light", |s| drawn(s)[1].1 < 0.9);
+    let status = bar.until("the light", |s| drawn(s)[0].1 == 1.0);
     let shows = drawn(&status);
     assert!(shows[0].1 == 1.0 && shows[1].1 < 0.9, "{shows:?}");
     let press = |window, at| {

@@ -9,7 +9,7 @@ use std::fs;
 use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 
 fn sign(status: &Value) -> Value {
-    status["bars"][0]["capture"].clone()
+    status["bars"][0]["lines"]["clock"]["signs"].clone()
 }
 
 fn part<'a>(status: &'a Value, id: &str) -> Option<&'a Value> {
@@ -36,15 +36,15 @@ fn it_says_who_listens_and_looks() {
         let items = s["bars"][0]["items"].as_array();
         items.is_some_and(|all| all.iter().any(|one| one["item"] == "clock"))
     });
-    assert_eq!(sign(&status), json!([false, false]));
+    assert_eq!(sign(&status), json!([]));
 
     let call = json!({"name": "Discord", "microphone": true});
     let mixer = json!({"name": "Wave Link", "microphone": true});
     let film = json!({"name": "Discord", "microphone": true, "camera": true});
     use_it(json!([call, mixer]));
-    bar.until("the microphone", |s| sign(s) == json!([true, false]));
+    bar.until("the microphone", |s| sign(s) == json!(["Microphone"]));
     use_it(json!([film, mixer]));
-    bar.until("both", |s| sign(s) == json!([true, true]));
+    bar.until("both", |s| sign(s) == json!(["Microphone", "Camera"]));
 
     bar.picture("bar");
 
@@ -78,23 +78,25 @@ fn it_says_who_listens_and_looks() {
         click_at(window, x + width / 2 - left, y + height / 2 - top);
     };
     press("user discord said");
-    bar.until("only the other", |s| sign(s) == json!([true, false]));
+    bar.until("only the other", |s| sign(s) == json!(["Microphone"]));
     press("user wave link said");
-    let status = bar.until("neither", |s| sign(s) == json!([false, false]));
+    let status = bar.until("neither", |s| sign(s) == json!([]));
     assert!(part(&status, "user discord name").is_some());
     press("user discord said");
-    bar.until("the first again", |s| sign(s) == json!([true, true]));
+    bar.until("the first again", |s| {
+        sign(s) == json!(["Microphone", "Camera"])
+    });
 
     use_it(json!([mixer]));
     let status = bar.until("the call over", |s| part(s, "user discord name").is_none());
-    assert_eq!(sign(&status), json!([false, false]));
+    assert_eq!(sign(&status), json!([]));
     assert!(part(&status, "user wave link name").is_some());
 
     // Off, nobody is looked for.
     use_it(json!([film]));
-    bar.until("the camera", |s| sign(s) == json!([true, true]));
+    bar.until("the camera", |s| sign(s) == json!(["Microphone", "Camera"]));
     bar.set("home.capture", "false");
-    let status = bar.until("nothing", |s| sign(s) == json!([false, false]));
+    let status = bar.until("nothing", |s| sign(s) == json!([]));
     assert!(part(&status, "user discord name").is_none());
     let window = handle(&status["flyout"]["handle"]);
     unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() };

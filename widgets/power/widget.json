@@ -1,0 +1,28 @@
+{
+  "title": "Power",
+  "flyout": "Power",
+  "icon": [
+    ["arc", 12, 13, 8.5, -52, 232],
+    ["line", 12, 2.5, 12, 11.5]
+  ],
+  "after": "limits",
+  "last": true,
+  "givesWay": "first",
+  "clicks": true,
+  "onBar": true,
+  "options": {
+    "rows": [
+      {
+        "number": "delay",
+        "label": "Wait before a restart or shutdown",
+        "note": "Can be cancelled until then",
+        "usual": 60,
+        "min": 0,
+        "max": 300,
+        "step": 5,
+        "unit": "seconds",
+        "limit": 86400
+      }
+    ]
+  }
+}

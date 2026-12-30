@@ -1,6 +1,8 @@
 //! Draws what's on a flyout. Every part has visuals of its own, which go on as long as it's about the same thing, so only
 //! what's different is painted again, and everything that moves is moved by the compositor.
 
+mod film;
+
 use crate::{
     typing,
     view::{FADE, Leaving, place},
@@ -8,12 +10,11 @@ use crate::{
 use quartz_core::{
     color::{Rgb, held_back},
     field::is_from_right,
-    flyout::{Ink, Line, Look, Part, Plate, Sign, WELL, grounds, lit, over},
+    flyout::{Disc, Ink, Line, Look, Part, Plate, Role, Sign, Spot, WELL, grounds, lit, over},
     graph::moved,
     lay::{CORNER, INNER, SMALL},
     panel::Rect,
     presets::{Theme, mark},
-    tray::PICTURE,
     turntable::{TURN, Turntable},
 };
 use quartz_gfx::{
@@ -22,13 +23,13 @@ use quartz_gfx::{
     paint::{Icon, Painter},
     shapes::Round,
 };
-use quartz_platform::image::Picture;
+use quartz_platform::image::{self, Picture};
 use std::{collections::HashMap, sync::Arc};
 use windows::UI::{
     Color,
     Composition::{
-        CompositionBrush, CompositionPropertySet, CompositionStretch, CompositionSurfaceBrush,
-        ContainerVisual, SpriteVisual, Visual,
+        CompositionBrush, CompositionLinearGradientBrush, CompositionPropertySet,
+        CompositionStretch, CompositionSurfaceBrush, ContainerVisual, SpriteVisual, Visual,
     },
 };
 use windows_core::{HSTRING, Interface, Result, h};
@@ -38,6 +39,9 @@ pub const Y: &HSTRING = h!("Offset.Y");
 
 /// The ones on a flyout, by the names its parts know them by.
 pub type Pictures = HashMap<String, Arc<Picture>>;
+
+/// How long a skeleton takes to fade and come back.
+const BREATH: f32 = 1.4;
 
 /// What drawing takes. Everything's in pixels at 100% scaling but what's given to the compositor.
 pub struct Kit {
@@ -86,10 +90,16 @@ enum Face {
     Over(Round),
     Bar(Value, Round, Option<Chip>),
     Wave(Value),
+    /// With the gradient under its knob.
+    Track(Value, CompositionLinearGradientBrush),
+    /// The knob of a disc, and where it is from the left and from the top.
+    Disc(ContainerVisual, Sprung, Sprung),
     /// With how big its handle is, from 0 to 1, and what runs it if it's a wave.
     Line(Value, Sprung, Option<Run>),
     /// A line to type in, as it's written now.
     Field(Typed),
+    /// A film with a line that can be dragged.
+    Film(film::Scrub),
 }
 
 /// How far a wave has flowed, which gets going and stops as a cover does.
@@ -159,6 +169,7 @@ pub fn inset(part: &Part, rem: f32) -> f32 {
         Look::Wave { .. } => BEAD.0 / 2.0 * rem,
         Look::Line => KNOB[0] / 2.0 * rem,
         Look::Flow { .. } => DOT[0] / 2.0 * rem,
+        Look::Track { .. } => part.rect.height / 2.0,
         _ => 0.0,
     }
 }
@@ -186,8 +197,10 @@ fn icon_of(sign: Sign) -> Icon {
         Sign::Leave => Icon::Leave,
         Sign::Restart => Icon::Restart,
         Sign::Power => Icon::Power,
-        Sign::Limits => Icon::Gauge,
-        Sign::Tray => Icon::Tray,
+        Sign::Gauge => Icon::Gauge,
+        Sign::Own(item) => item
+            .widget()
+            .map_or(Icon::Window, |spec| Icon::Drawn(spec.icon)),
         Sign::Open => Icon::Open,
         Sign::Done => Icon::Done,
         Sign::Add => Icon::Add,
@@ -432,6 +445,9 @@ impl Kit {
             | Look::Round { .. }
             | Look::Mark { .. }
             | Look::Bar { .. }
+            | Look::Track { .. }
+            | Look::Swatch { .. }
+            | Look::Disc(_)
             | Look::Meter { .. }
             | Look::Wave { .. } => part.rect.height / 2.0,
             _ => INNER * self.rem,
@@ -535,8 +551,30 @@ impl View {
                 _ => {}
             }
         }
+        if let (Look::Track { stops }, Face::Track(_, brush)) = (&part.look, &self.face)
+            && part.look != self.part.look
+        {
+            colour_stops(kit, brush, stops)?;
+        }
+        if let (Role::Disc(spot), Face::Disc(knob, x, y)) = (&part.role, &mut self.face) {
+            let (left, top) = knob_at(kit, part.rect, spot);
+            if spot.at.is_some() {
+                // One that wasn't there doesn't come from anywhere.
+                if now || matches!(&self.part.role, Role::Disc(Spot { at: None, .. })) {
+                    x.jump(left, mover)?;
+                    y.jump(top, mover)?;
+                } else {
+                    x.go(left, mover)?;
+                    y.go(top, mover)?;
+                }
+            }
+            knob.SetOpacity(if spot.at.is_some() { 1.0 } else { 0.0 })?;
+        }
         if let Some(slide) = part.slide() {
-            if let Face::Wave(value) | Face::Bar(value, ..) | Face::Line(value, ..) = &mut self.face
+            if let Face::Wave(value)
+            | Face::Track(value, _)
+            | Face::Bar(value, ..)
+            | Face::Line(value, ..) = &mut self.face
             {
                 if now {
                     value.at.jump(slide.part(), mover)?;
@@ -579,6 +617,14 @@ impl View {
         self.repaint_icon(kit, &part)?;
         self.part = part;
         Ok(())
+    }
+
+    /// Drags the line of a film to here, this far from the left.
+    pub fn scrub(&self, kit: &Kit, x: f32, let_go: bool) -> Result<()> {
+        match &self.face {
+            Face::Film(scrub) => scrub.to(kit, x, let_go),
+            _ => Ok(()),
+        }
     }
 
     /// The letter a click this far from the left puts the caret before, if it's a line to type in.
@@ -635,7 +681,7 @@ impl View {
         match &mut self.face {
             Face::Lit(ground, colors) => {
                 ground.paint(colors[usize::from(on)], &kit.mover)?;
-                let round = matches!(self.part.look, Look::Round { .. });
+                let round = matches!(self.part.look, Look::Round { .. } | Look::Swatch { .. });
                 let size = match (touch.pressed, touch.hover && round) {
                     (true, _) => 0.92,
                     (false, true) => 1.08,
@@ -769,6 +815,10 @@ impl View {
 
     pub fn leave(self, from: &ContainerVisual, leaving: &mut Leaving, mover: &Mover) -> Result<()> {
         leaving.add(from, self.root.cast()?, mover)
+    }
+
+    pub fn remove(self, from: &ContainerVisual) -> Result<()> {
+        from.Children()?.Remove(&self.root)
     }
 }
 
@@ -914,7 +964,7 @@ fn paint(kit: &Kit, root: &ContainerVisual, part: &Part) -> Result<Face> {
         }
         Look::Icon { key } => {
             let light = kit.round(root, whole, radius, (theme.text, 0.0))?;
-            let size = PICTURE * kit.rem;
+            let size = quartz_core::flyout::PICTURE * kit.rem;
             let at = ((whole.width - size) / 2.0, (whole.height - size) / 2.0);
             match key.as_ref().and_then(|key| kit.pictures.get(key)) {
                 Some(picture) => {
@@ -1089,6 +1139,28 @@ fn paint(kit: &Kit, root: &ContainerVisual, part: &Part) -> Result<Face> {
             wave(kit, root, whole, *off, &value)?;
             Face::Wave(value)
         }
+        Look::Track { stops } => {
+            let value = Value::new(kit, part)?;
+            let brush = track(kit, root, whole, stops, &value)?;
+            Face::Track(value, brush)
+        }
+        Look::Disc(disc) => self::disc(kit, root, part, disc)?,
+        Look::Swatch { rgb, chosen } => {
+            let mut disc = whole;
+            if *chosen {
+                // A ring, with the ground between it and the disc.
+                kit.round(root, whole, radius, (theme.text, 1.0))?;
+                for (inset, rgb) in [(0.1, theme.surface()), (0.2, *rgb)] {
+                    let by = inset * whole.width;
+                    let side = whole.width - 2.0 * by;
+                    disc = Rect::new(by, by, side, side);
+                    kit.round(root, disc, side / 2.0, (rgb, 1.0))?;
+                }
+            }
+            let colors = [*rgb, rgb.mix(Rgb(0xffffff), 0.2)].map(|rgb| color(rgb, 1.0));
+            let ground = kit.round_of(root, disc, disc.width / 2.0, colors[0])?;
+            Face::Lit(ground, colors)
+        }
         Look::Line => {
             let value = Value::new(kit, part)?;
             let swell = line(kit, root, whole, &value)?;
@@ -1112,7 +1184,129 @@ fn paint(kit: &Kit, root: &ContainerVisual, part: &Part) -> Result<Face> {
             graph(kit, root, whole, lines, *mirrored, 0.0)?;
             Face::Still
         }
+        Look::Symbol { symbol, ink } => {
+            let size = whole.width.min(whole.height);
+            let at = ((whole.width - size) / 2.0, (whole.height - size) / 2.0);
+            kit.icon(root, crate::view::symbol(*symbol), at, size, ink.of(&theme))?;
+            Face::Still
+        }
+        Look::Range {
+            from,
+            to,
+            stops,
+            dot,
+        } => {
+            // On whole pixels of the screen: something this small looks lopsided between them.
+            let one = kit.px(1.0);
+            let snap = |from: f32, at: f32| (((from + at) * one).round() - kit.px(from)) / one;
+            let high = kit.px(whole.height).round() / one;
+            let y = snap(part.rect.y, (whole.height - high) / 2.0);
+            let rail = Rect::new(0.0, y, whole.width, high);
+            kit.round(root, rail, high / 2.0, (theme.text, TRACK))?;
+            range(kit, root, rail, (*from, *to), stops)?;
+            if let Some(at) = dot {
+                // A ring of two pixels' room around a middle a little wider than the rail, both about its middle line.
+                let ring = (2.0 * one).round().max(2.0) / one;
+                let side = high + 3.0 * ring;
+                let x = (at * whole.width - side / 2.0).clamp(0.0, whole.width - side);
+                let x = snap(part.rect.x, x);
+                let top = y + (high - side) / 2.0;
+                let around = Rect::new(x, top, side, side);
+                kit.round(root, around, side / 2.0, (theme.bg, 1.0))?;
+                let inner = Rect::new(x + ring, top + ring, side - 2.0 * ring, side - 2.0 * ring);
+                kit.round(root, inner, inner.width / 2.0, (theme.text, 1.0))?;
+            }
+            Face::Still
+        }
+        Look::Tiles { images, dim } => {
+            kit.round(root, whole, radius, (theme.text, SOFT[0]))?;
+            let squares = kit.mover.compositor.CreateContainerVisual()?;
+            squares.SetSize(Vector2 {
+                X: kit.px(whole.width),
+                Y: kit.px(whole.height),
+            })?;
+            for tile in images {
+                let (width, height) = (kit.px(tile.at.width).ceil(), kit.px(tile.at.height).ceil());
+                // One that can't be read leaves a hole.
+                let Ok(picture) = image::from_bytes(&tile.png, width as u32, height as u32) else {
+                    continue;
+                };
+                let picture = if *dim { picture.dimmed() } else { picture };
+                let visual = kit.mover.compositor.CreateSpriteVisual()?;
+                visual.SetBrush(&kit.picture(&picture, CompositionStretch::Fill)?)?;
+                let (x, y) = (kit.px(tile.at.x).floor(), kit.px(tile.at.y).floor());
+                place(&visual.cast()?, x, y, width, height)?;
+                squares.Children()?.InsertAtTop(&visual)?;
+            }
+            kit.cut(&squares.cast()?, whole, radius)?;
+            root.Children()?.InsertAtTop(&squares)?;
+            Face::Still
+        }
+        Look::Skeleton => {
+            // On a visual of its own: the part's fades in as it comes.
+            let breathes = kit.mover.compositor.CreateContainerVisual()?;
+            kit.round(&breathes, whole, radius, (theme.text, 0.14))?;
+            root.Children()?.InsertAtTop(&breathes)?;
+            if kit.mover.animate {
+                let keys = [(0.0, 1.0), (0.5, 0.35), (1.0, 1.0)];
+                moves::cycle(&breathes.cast()?, OPACITY, &keys, BREATH, &kit.mover)?;
+            }
+            Face::Still
+        }
+        Look::Film(film) => {
+            film::paint(kit, root, whole, radius, film)?.map_or(Face::Still, Face::Film)
+        }
     })
+}
+
+/// The stretch of a `Look::Range`, painted through its colours.
+fn range(
+    kit: &Kit,
+    root: &ContainerVisual,
+    whole: Rect,
+    (from, to): (f32, f32),
+    stops: &[Rgb],
+) -> Result<()> {
+    let [first, .., last] = *stops else {
+        return Ok(());
+    };
+    let (height, all) = (whole.height, whole.width);
+    let x = (from.clamp(0.0, 1.0) * all).min(all - height);
+    let wide = ((to - from).clamp(0.0, 1.0) * all).max(height);
+    let (width, tall) = (
+        kit.px(wide).round().max(1.0),
+        kit.px(height).round().max(1.0),
+    );
+    let surface = kit.painter.surface(width, tall, |canvas| {
+        for column in 0..width as u32 {
+            let along = column as f32 / (width - 1.0).max(1.0) * (stops.len() - 1) as f32;
+            let at = (along as usize).min(stops.len() - 2);
+            let rgb = stops.get(at).map_or(first, |from| {
+                from.mix(
+                    stops.get(at + 1).copied().unwrap_or(last),
+                    along - at as f32,
+                )
+            });
+            let left = column as f32;
+            let points = [
+                (left, 0.0),
+                (left + 1.0, 0.0),
+                (left + 1.0, tall),
+                (left, tall),
+            ];
+            canvas.fill(&points.map(|(x, y)| Vector2 { X: x, Y: y }), rgb, 1.0)?;
+        }
+        Ok(())
+    })?;
+    let visual = kit.mover.compositor.CreateSpriteVisual()?;
+    visual.SetBrush(&kit.painter.brush(&surface)?)?;
+    place(&visual.cast()?, kit.px(x), kit.px(whole.y), width, tall)?;
+    kit.cut(
+        &visual.cast()?,
+        Rect::new(0.0, 0.0, wide, height),
+        height / 2.0,
+    )?;
+    root.Children()?.InsertAtTop(&visual)
 }
 
 /// How much of a line's colour is in what's under it.
@@ -1207,6 +1401,123 @@ fn graph(
     kit.mover.ease(&visual.cast()?, X, -more, GLIDE)?;
     window.Children()?.InsertAtTop(&visual)?;
     root.Children()?.InsertAtTop(&window)
+}
+
+/// A gradient with a knob where the value is.
+fn track(
+    kit: &Kit,
+    root: &ContainerVisual,
+    whole: Rect,
+    stops: &[Rgb],
+    value: &Value,
+) -> Result<CompositionLinearGradientBrush> {
+    let compositor = &kit.mover.compositor;
+    let high = 0.6 * whole.height;
+    let strip = compositor.CreateSpriteVisual()?;
+    let brush = compositor.CreateLinearGradientBrush()?;
+    brush.SetEndPoint(Vector2 { X: 1.0, Y: 0.0 })?;
+    colour_stops(kit, &brush, stops)?;
+    strip.SetBrush(&brush)?;
+    let y = kit.px((whole.height - high) / 2.0);
+    place(&strip.cast()?, 0.0, y, kit.px(whole.width), kit.px(high))?;
+    kit.cut(
+        &strip.cast()?,
+        Rect::new(0.0, 0.0, whole.width, high),
+        high / 2.0,
+    )?;
+    root.Children()?.InsertAtTop(&strip)?;
+    let side = whole.height;
+    let knob = rings(kit, side)?;
+    // There from its first frame on, before the compositor has worked the expression out.
+    let start = value.at.target() * kit.px(whole.width - side);
+    knob.SetOffset(Vector3 {
+        X: start,
+        Y: 0.0,
+        Z: 0.0,
+    })?;
+    let along = format!("v.V * {:.1}", kit.px(whole.width - side));
+    let to_value = [(h!("v"), &value.set.cast()?)];
+    kit.mover
+        .bind(&knob.cast()?, h!("Offset.X"), &along, &to_value)?;
+    root.Children()?.InsertAtTop(&knob)?;
+    Ok(brush)
+}
+
+fn colour_stops(kit: &Kit, brush: &CompositionLinearGradientBrush, stops: &[Rgb]) -> Result<()> {
+    let all = brush.ColorStops()?;
+    all.Clear()?;
+    for (at, rgb) in stops.iter().enumerate() {
+        let offset = at as f32 / (stops.len().max(2) - 1) as f32;
+        let compositor = &kit.mover.compositor;
+        let stop =
+            compositor.CreateColorGradientStopWithOffsetAndColor(offset, color(*rgb, 1.0))?;
+        all.Append(&stop)?;
+    }
+    Ok(())
+}
+
+/// The rings that mark a place.
+fn rings(kit: &Kit, side: f32) -> Result<ContainerVisual> {
+    let knob = kit.mover.compositor.CreateContainerVisual()?;
+    place(&knob.cast()?, 0.0, 0.0, kit.px(side), kit.px(side))?;
+    for (inset, rgb) in [
+        (0.0, kit.theme.text),
+        (0.14, kit.theme.bg),
+        (0.26, kit.theme.text),
+    ] {
+        let by = inset * side;
+        let disc = Rect::new(by, by, side - 2.0 * by, side - 2.0 * by);
+        kit.round(&knob, disc, disc.width / 2.0, (rgb, 1.0))?;
+    }
+    Ok(knob)
+}
+
+/// How wide the knob of a disc is, by the font size.
+const SPOT: f32 = 1.3;
+
+/// Where the knob's corner goes on a disc in `rect`, in pixels of the screen.
+fn knob_at(kit: &Kit, rect: Rect, spot: &Spot) -> (f32, f32) {
+    let (x, y) = spot.at.unwrap_or_default();
+    let radius = rect.width.min(rect.height) / 2.0;
+    let from = |at: f32, length: f32| kit.px(length / 2.0 + at * radius - SPOT * kit.rem / 2.0);
+    (from(x, rect.width), from(y, rect.height))
+}
+
+/// Painted once, for as long as it's there: only the knob moves. It reaches past the rim, where all of the colour is.
+fn disc(kit: &Kit, root: &ContainerVisual, part: &Part, disc: &Disc) -> Result<Face> {
+    let side = kit
+        .px(part.rect.width.min(part.rect.height))
+        .round()
+        .max(1.0);
+    let surface = kit
+        .painter
+        .picture(side as u32, side as u32, &disc.pixels(side as u32))?;
+    let visual = kit.mover.compositor.CreateSpriteVisual()?;
+    visual.SetBrush(&kit.painter.brush(&surface)?)?;
+    let middle = |length: f32| ((kit.px(length) - side) / 2.0).round();
+    place(
+        &visual.cast()?,
+        middle(part.rect.width),
+        middle(part.rect.height),
+        side,
+        side,
+    )?;
+    root.Children()?.InsertAtTop(&visual)?;
+    let Role::Disc(spot) = &part.role else {
+        return Ok(Face::Still);
+    };
+    let knob = rings(kit, SPOT * kit.rem)?;
+    let (left, top) = knob_at(kit, part.rect, spot);
+    knob.SetOffset(Vector3 {
+        X: left,
+        Y: top,
+        Z: 0.0,
+    })?;
+    knob.SetOpacity(if spot.at.is_some() { 1.0 } else { 0.0 })?;
+    let x = Sprung::new(knob.cast()?, X, left, &kit.mover)?;
+    let y = Sprung::new(knob.cast()?, Y, top, &kit.mover)?;
+    root.Children()?.InsertAtTop(&knob)?;
+    Ok(Face::Disc(knob, x, y))
 }
 
 /// The colours a slider goes through, or the one it has while it's off.
@@ -1519,28 +1830,35 @@ fn flow(
 mod tests {
     use super::*;
     use crate::view::tests::with_kits;
+    use quartz_core::flyout::{Act, Look, Part, Role, Sheet};
+    use quartz_core::lay::part;
     use quartz_core::tiling::{self, layouts::Size, map};
     use quartz_core::{
-        calendar::{self, Calendar, Day},
-        capture, events,
-        graph::History,
-        home, lay, limits,
-        media::{Player, Players, Style},
-        network,
-        players::Timeline,
-        power::{
-            Action::{Lock, Restart},
-            Power,
-        },
-        presets::PRESETS,
-        settings::{AlbumArt, FirstDay, Item, NetworkUnits, Progress},
-        sound::{Device, Form, Sound},
-        system, tray,
+        calendar::Day, capture, graph::History, lay, network, players::Timeline, presets::PRESETS,
+        settings::NetworkUnits, system,
+    };
+    use quartz_widget::private::sound::{Device, Form};
+    use quartz_widgets::widgets::clock::code::{
+        calendar::{self, Calendar, FirstDay},
+        does::finish,
+        events, home,
+    };
+    use quartz_widgets::widgets::limits::code::account as limits;
+    use quartz_widgets::widgets::media::code::sheet::{AlbumArt, Player, Players, Progress, Style};
+    use quartz_widgets::widgets::network::code::sheet::sheet as on_network;
+    use quartz_widgets::widgets::power::code::state::{
+        Action::{Lock, Restart},
+        Power,
+    };
+    use quartz_widgets::widgets::volume::code::sheet::Sound;
+    use quartz_widgets::widgets::{
+        battery::code::sheet::sheet as on_battery, cpu::code::sheet::sheet as on_cpu,
+        disk::code::sheet::sheet as on_disk, memory::code::sheet::sheet as on_memory,
     };
 
     struct Words;
 
-    impl calendar::Words for Words {
+    impl quartz_core::calendar::Words for Words {
         fn month(&self, _: Day) -> String {
             "September 2026".into()
         }
@@ -1667,26 +1985,32 @@ mod tests {
             sheets.push((before, dates.sheet(style, today, &Words, None)));
             let events = || dates.sheet(style, today, &Words, Some(agenda));
             sheets.push((events(), events()));
-            let icon = |key: &str, picture: &str| {
-                (key.to_owned(), key.to_owned(), Some(picture.to_owned()))
-            };
-            let tray = |zones: tray::Zones, picture| {
-                let shown = tray::Shown {
-                    icons: vec![icon("a", picture), icon("b", "none")],
-                    zones: &zones,
-                    least: [0; 2],
-                    trouble: None,
+            // Icons that change places.
+            let tray = |order: [&str; 2], picture: &str| {
+                let icon = |(at, key): (usize, &&str)| {
+                    let shown = if *key == "a" { picture } else { "none" };
+                    let rect = Rect::new(35.0 * at as f32, 0.0, 35.0, 35.0);
+                    Part {
+                        name: (*key).into(),
+                        role: Role::Button,
+                        act: Some(Act::Widget((*key).into())),
+                        ..part(
+                            &format!("icon {key}"),
+                            rect,
+                            Look::Icon {
+                                key: Some(shown.into()),
+                            },
+                        )
+                    }
                 };
-                tray::sheet(&shown, 14.0)
+                Sheet {
+                    width: 200.0,
+                    height: 35.0,
+                    parts: order.iter().enumerate().map(icon).collect(),
+                    ..Sheet::default()
+                }
             };
-            let zones = |pinned: &[&str], others: &[&str]| tray::Zones {
-                pinned: pinned.iter().map(|key| (*key).into()).collect(),
-                others: others.iter().map(|key| (*key).into()).collect(),
-            };
-            sheets.push((
-                tray(zones(&[], &["a", "b"]), "cover a"),
-                tray(zones(&["b"], &["a"]), "icon a"),
-            ));
+            sheets.push((tray(["a", "b"], "cover a"), tray(["b", "a"], "icon a")));
             let network = |history: &History| {
                 let adapter = |main| network::Adapter {
                     name: "An adapter with a name that goes on for longer than there is room"
@@ -1699,41 +2023,42 @@ mod tests {
                     adapters: vec![adapter(true), adapter(false)],
                     ..network::Reading::default()
                 };
-                network::sheet(&reading, history, 14.0, NetworkUnits::Bytes)
+                on_network(&reading, history, 14.0, NetworkUnits::Bytes)
             };
             let mut history = History::default();
             history.push(0.0, [1e9, 1e3]);
             let before = network(&history);
             history.push(2.0, [2e9, 0.0]);
             sheets.push((before, network(&history)));
-            let gone = network::sheet(
+            let gone = on_network(
                 &network::Reading::default(),
                 &History::default(),
                 14.0,
                 NetworkUnits::Bits,
             );
             sheets.push((gone.clone(), gone));
-            let system = |of: Item, share: u64, at: f64| {
+            let meters = |share: u64, at: f64| {
                 let reading = system::Reading {
                     processes: system::grouped([("a long name ".repeat(9), 9.0, 1 << 30)]),
                     memory: (1, 2),
-                    battery: Some(system::Battery::default()),
                     ..system::Reading::default()
                 };
-                let disk = system::Disk {
+                let drive = system::Disk {
                     letter: "C:".into(),
                     space: Some((share, 100)),
                     ..system::Disk::default()
                 };
                 let mut history = History::default();
                 history.push(at, [50.0, 0.0]);
-                let style = system::Style::of(&Default::default());
-                system::sheet(of, &reading, &[disk], &history, style)
+                [
+                    on_cpu(&reading, &history, 14.0, 80.0),
+                    on_memory(&reading, &history, 14.0, 80.0),
+                    on_disk(&[drive], 14.0, 90.0),
+                    on_battery(Some(&system::Battery::default()), 14.0, 20.0),
+                ]
             };
             // A full disk is in another colour, and an empty one has no fill.
-            for of in [Item::Cpu, Item::Memory, Item::Disk, Item::Battery] {
-                sheets.push((system(of, 100, 0.0), system(of, 2, 2.0)));
-            }
+            sheets.extend(meters(100, 0.0).into_iter().zip(meters(2, 2.0)));
             // Everything on the panel, and then with something typed in each kind of line, one of them right to left.
             let mut state = home::State::default();
             let mut desk = home::Desk::default();
@@ -1750,6 +2075,7 @@ mod tests {
             state.look(now, &home::Home::default());
             let mut players = Players::default();
             players.take(vec![player("a")], None);
+            let cards = [players.small(14.0, "a").unwrap()];
             let users = [
                 (true, "Discord"),
                 (
@@ -1770,15 +2096,17 @@ mod tests {
                     like: &home::Home::default(),
                     now: home::Now { at, ..now },
                     rem: 14.0,
-                    player: Some((&players, "a")),
+                    cards: &cards,
                     capture: &users,
                 };
-                lay::together(
+                let mut sheet = lay::together(
                     shown.sheet().unwrap(),
                     shown.list_sheet().unwrap(),
                     14.0,
                     0.0,
-                )
+                );
+                finish(&mut sheet);
+                sheet
             };
             desk.unfolded = true;
             let before = panel(&state, &desk, 0);
@@ -1853,6 +2181,36 @@ mod tests {
             sheets.push((layouts(grid, 600.0, true), layouts(grid, 600.0, true)));
             sheets.push((layouts(grid, 600.0, false), layouts(grid, 600.0, false)));
             sheets.push((map::unreachable(14.0), map::unreachable(14.0)));
+            let lamp = |on, hue| quartz_widgets::widgets::hue::code::sheet::Light {
+                id: "1".into(),
+                name: "A light with a long name that goes on".into(),
+                on,
+                reachable: true,
+                bright: Some(40.0),
+                gamut: None,
+                color: Some((hue, 1.0)),
+                temp: Some(300),
+                white: false,
+            };
+            let lit = [lamp(true, 0.0)];
+            let dark = [lamp(false, 200.0)];
+            let all = || Some(None);
+            for (page, white) in [
+                (None, false),
+                (all(), false),
+                (all(), true),
+                (Some(Some("1".into())), false),
+            ] {
+                let sheet = |lights| {
+                    use quartz_widgets::widgets::hue::code::sheet::{Shown, sheet};
+                    let shown = Shown {
+                        white: Some(white),
+                        x: 0.0,
+                    };
+                    sheet(lights, page.as_ref(), None, Sign::Lock, 14.0, shown)
+                };
+                sheets.push((sheet(&lit), sheet(&dark)));
+            }
             for (before, after) in sheets {
                 let mut views = Vec::new();
                 for part in &before.parts {

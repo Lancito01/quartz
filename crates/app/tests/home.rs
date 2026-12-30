@@ -89,7 +89,7 @@ impl Home {
     }
 
     fn until(&self, what: &str, name: &str, wanted: Value) -> Value {
-        self.bar.until(what, |s| s["home"][name] == wanted)
+        self.bar.until(what, |s| s["clock"][name] == wanted)
     }
 
     fn looks(&self, case: &str, open: bool) {
@@ -144,16 +144,16 @@ fn it_runs_ends_and_keeps_what_there_is() {
 
     // It says so once, on the pill and beside the bar, and has no text of it anywhere.
     let status = home.until("that it ended", "lit", json!(true));
-    assert_eq!(status["home"]["ended"], 1);
+    assert_eq!(status["clock"]["ended"], 1);
     // Too long ago to sound for.
-    assert_eq!(status["home"]["sounded"], json!([]));
+    assert_eq!(status["clock"]["sounded"], json!([]));
     let status = bar.until("that it's said", |s| !s["tip"].is_null());
     assert!(
         status["tip"].as_str().unwrap().ends_with(" letters"),
         "{}",
         status["tip"]
     );
-    let pill = |s: &Value| s["bars"][0]["pill"].clone();
+    let pill = |s: &Value| s["bars"][0]["lines"]["clock"]["pill"].clone();
     let status = bar.until("the pill", |s| pill(s)["lit"] == true);
     assert_eq!(pill(&status)["left"], Value::Null);
     home.looks("ended", false);
@@ -210,16 +210,16 @@ fn it_runs_ends_and_keeps_what_there_is() {
     key(window, VK_END);
     home.until("the caret at the end", "caret", json!([6, 6]));
     key(window, VK_RETURN);
-    home.until("it on the list", "open", json!(5));
+    home.until("it on the list", "todos", json!(5));
     key(window, VK_ESCAPE);
     home.until("no typing", "typing", json!(false));
     // Ticked, deleted and brought back.
     home.click(window, "todo 11 tick");
     home.until("it ticked", "done", json!(2));
     home.click(window, "todo 12 delete");
-    home.until("it gone", "open", json!(3));
+    home.until("it gone", "todos", json!(3));
     home.click(window, "list undo");
-    home.until("it back", "open", json!(4));
+    home.until("it back", "todos", json!(4));
     // Dragged by its row over the one below.
     let ((x, y), (_, to)) = (home.at("todo 12"), home.at("todo 14"));
     send(window, WM_LBUTTONDOWN, 1, (x, y));
@@ -231,9 +231,9 @@ fn it_runs_ends_and_keeps_what_there_is() {
             (x, y + (to - y) * step / 10 + step / 3),
         );
     }
-    bar.until("it held", |s| s["home"]["held"].is_number());
+    bar.until("it held", |s| s["clock"]["held"].is_number());
     send(window, WM_LBUTTONUP, 0, (x, to + 3));
-    bar.until("it put down", |s| s["home"]["held"].is_null());
+    bar.until("it put down", |s| s["clock"]["held"].is_null());
     let ids = || -> Vec<i64> {
         let kept = home.kept();
         let all = kept["todos"].as_array().unwrap().iter();
@@ -255,7 +255,7 @@ fn it_runs_ends_and_keeps_what_there_is() {
         .unwrap()
         .push(json!({"id": 99, "text": "Bread from elsewhere"}));
     fs::write(&home.file, theirs.to_string()).unwrap();
-    home.until("theirs", "open", json!(5));
+    home.until("theirs", "todos", json!(5));
 
     // The middle button pauses it, and the wheel goes on to the round.
     home.on_section(WM_MBUTTONDOWN, 0x10);
@@ -351,7 +351,7 @@ fn a_long_list_is_dragged_smoothly() {
     });
     let cost = cost("a row of 200", bar, &pointer, x - y - top);
     send(window, WM_LBUTTONUP, 0, (x, y));
-    bar.until("it put down", |s| s["home"]["held"].is_null());
+    bar.until("it put down", |s| s["clock"]["held"].is_null());
     let slow = if cfg!(debug_assertions) { 8.0 } else { 1.0 };
     assert!(cost.animations < 4.0, "{}", cost.animations);
     assert!(cost.turn[0] < slow, "{:?}", cost.turn);
@@ -378,7 +378,11 @@ fn the_next_event_is_on_the_bar_and_on_the_panel() {
     let home = Home::start(3, &json!({}), &[]);
     let bar = &home.bar;
     bar.set("clock.calendars", file.to_str().unwrap());
-    let pill = |s: &Value| s["bars"][0]["pill"]["left"].as_str().map(str::to_owned);
+    let pill = |s: &Value| {
+        s["bars"][0]["lines"]["clock"]["pill"]["left"]
+            .as_str()
+            .map(str::to_owned)
+    };
     let shown = bar.until("the event on the bar", |s| pill(s).is_some());
     let left = pill(&shown).unwrap();
     assert!(
@@ -431,7 +435,7 @@ fn it_sounds_when_a_timer_ends_and_when_an_event_begins() {
     assert!(home.bar.ask(&["timer", "1s"]).0);
     home.until("it end", "ended", json!(2));
     assert_eq!(
-        home.bar.status()["home"]["sounded"],
+        home.bar.status()["clock"]["sounded"],
         json!(["Ended", "Begins"])
     );
     fs::remove_file(&file).unwrap();

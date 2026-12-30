@@ -1,0 +1,19 @@
+{
+  "title": "Battery",
+  "flyout": "Battery",
+  "icon": [
+    ["box", 2.5, 7, 18.5, 17, 2.5],
+    ["line", 22, 11, 22, 13],
+    ["line", 6.5, 11, 6.5, 13],
+    ["line", 10.5, 11, 10.5, 13]
+  ],
+  "after": "disk",
+  "givesWay": "cpu",
+  "onBar": true,
+  "options": {
+    "rows": [
+      { "number": "midCharge", "label": "Middle colour up to", "usual": 50, "min": 0, "max": 100, "step": 5, "unit": "points" },
+      { "number": "lowCharge", "label": "Low colour up to", "usual": 20, "min": 0, "max": 100, "step": 5, "unit": "points" }
+    ]
+  }
+}

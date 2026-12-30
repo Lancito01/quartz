@@ -1,0 +1,17 @@
+# Quartz's Hue widget as a DLL of its own, to show that it's the same code.
+[package]
+name = "hue-widget"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+quartz-widget = { path = "../widget" }
+serde.workspace = true
+
+[build-dependencies]
+quartz-widget = { path = "../widget" }

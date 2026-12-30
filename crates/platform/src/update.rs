@@ -78,7 +78,7 @@ fn is_signed(key: &[u8; 64], data: &[u8], signature: &[u8; 64]) -> bool {
 }
 
 /// All zeros if it can't be worked out, which nothing has.
-fn sha256(data: &[u8]) -> [u8; 32] {
+pub fn sha256(data: &[u8]) -> [u8; 32] {
     let mut hash = [0; 32];
     _ = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut hash) };
     hash

@@ -281,7 +281,7 @@ fn a_game_and_real_clicks() {
     let _alone = alone();
     let (_, rect) = monitor();
     let bar = Running::start(1, &[("QUARTZ_PRETEND", "sound")]);
-    bar.until("the volume", |s| !s["volume"].is_null());
+    bar.until("the volume", |s| !s["volume"]["percent"].is_null());
     assert!(bar.ask(&["set", "keys.mute", "Ctrl+Alt+Shift+F14"]).0);
     wait(700);
     let volume = bar.middle(Some("volume"));
@@ -402,7 +402,7 @@ fn clicks_stop_on_the_bar_or_go_through() {
     bar.until("the bar", |s| {
         s["glazewm"] == true
             && s["islands"].as_array().unwrap().len() == 3
-            && !s["volume"].is_null()
+            && !s["volume"]["percent"].is_null()
     });
     let status = bar.settled();
     let input = bar.input();
@@ -604,7 +604,7 @@ fn windows_player_and_clock(
     let beside = &status["beside"];
     click(&beside["windows"][1]);
     assert_eq!(glaze.next(), "command focus --container-id w2");
-    click(&beside["modes"][0]);
+    click(&beside["words"][0]);
     assert_eq!(
         glaze.next(),
         "command wm-disable-binding-mode --name resize"
@@ -614,7 +614,7 @@ fn windows_player_and_clock(
     glaze.send(&server::modes(&[]));
     glaze.send(&server::paused(false));
     bar.until("less beside", |s| {
-        there(s, 2) && s["beside"]["modes"] == json!([]) && s["beside"]["paused"].is_null()
+        there(s, 2) && s["beside"]["words"] == json!([]) && s["beside"]["paused"].is_null()
     });
 
     // The wheel changes to another player. That the time goes on by itself is a test in core.
@@ -629,13 +629,13 @@ fn windows_player_and_clock(
     });
     // One other look. That it goes through all of them is a test of the player.
     bar.set("media.style", "pill");
-    bar.until("pill", |s| s["mediaStyle"] == "pill");
+    bar.until("pill", |s| s["media"]["style"] == "pill");
 
     // The clock counts the hours as asked.
     for (use24h, twelve) in [("false", true), ("true", false)] {
         bar.set("clock.use24h", use24h);
         bar.until(use24h, |s| {
-            let clock = s["clock"].as_str().unwrap();
+            let clock = s["clock"]["text"].as_str().unwrap();
             ["AM", "PM"].iter().any(|half| clock.contains(half)) == twelve
         });
     }

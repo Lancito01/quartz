@@ -1,6 +1,5 @@
 //! Key combinations, what they can be set for, and what can be wrong with one.
 
-use crate::hidden::unfinished_setting;
 use crate::settings::Keys;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -316,9 +315,6 @@ impl Shortcut {
 
 impl Keys {
     pub fn of(&self, shortcut: Shortcut) -> Option<Combo> {
-        if unfinished_setting(shortcut.path()) {
-            return None;
-        }
         match shortcut {
             Shortcut::ClickThrough => self.click_through,
             Shortcut::ToggleBar => self.toggle_bar,
@@ -592,8 +588,7 @@ mod tests {
             let file = Settings::edit("", shortcut.path(), serde_json::json!(text)).unwrap();
             let keys = Settings::read(&file).0.keys;
             for other in Shortcut::ALL {
-                let done = !unfinished_setting(shortcut.path());
-                let wanted = (other == shortcut && done).then(|| combo(&text));
+                let wanted = (other == shortcut).then(|| combo(&text));
                 assert_eq!(keys.of(other), wanted, "{other:?}");
             }
         }

@@ -198,6 +198,25 @@ impl Reference for windows_core::IInspectable {
 /// How long a turning cover goes before it has to be told again. Angles stay exact for that long.
 pub const SPIN_FOR: f64 = 3600.0;
 
+/// Takes `property` through these values, each at its place from 0 to 1, again and again. The compositor does it, which
+/// costs this program nothing.
+pub fn cycle(
+    object: &CompositionObject,
+    property: &HSTRING,
+    keys: &[(f32, f32)],
+    seconds: f32,
+    mover: &Mover,
+) -> Result<()> {
+    let animation = mover.compositor.CreateScalarKeyFrameAnimation()?;
+    let linear = mover.compositor.CreateLinearEasingFunction()?;
+    for &(at, value) in keys {
+        animation.InsertKeyFrameWithEasingFunction(at, value, &linear)?;
+    }
+    animation.SetDuration(std::time::Duration::from_secs_f32(seconds.max(0.1)).into())?;
+    animation.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+    object.StartAnimation(property, &animation)
+}
+
 /// Turns `property`, an angle in radians, the way `table` says: a ramp, and then at full speed or standing still. Turning
 /// takes one animation for an hour, which costs this program nothing.
 pub fn spin(

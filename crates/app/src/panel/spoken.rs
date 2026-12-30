@@ -12,6 +12,7 @@ fn slider(value: f64, min: f64, max: f64, step: f64, said: String) -> Role {
         step: step as f32,
         page: (step * 10.0) as f32,
         said,
+        still: false,
     })
 }
 
@@ -37,7 +38,7 @@ impl Panel {
             ));
         };
         let layout = &self.page.layout;
-        for (number, (tab, page)) in layout.tabs.iter().zip(PAGES).enumerate() {
+        for (number, (tab, page)) in layout.tabs.iter().zip(pages()).enumerate() {
             let role = Role::Choice(number == self.index);
             add(
                 format!("page {}", page.id),

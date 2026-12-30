@@ -1,11 +1,11 @@
 //! Where everything on the bar goes, in pixels at 100% scaling. Sizes of text come from outside.
 
-use crate::hidden::are_joinable;
-use crate::settings::{
-    BarArt, Date, Dot, Gradient, Item, MediaStyle, Settings, Show, WorkspaceStyle,
-};
+use crate::line::Keeps;
+use crate::settings::{Gradient, Item, Settings};
+use crate::tabs;
 use crate::tiling::map;
-use std::ops::Range;
+use crate::track::{Control, Cover, Style};
+use std::{ops::Range, sync::LazyLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Span {
@@ -26,76 +26,107 @@ impl Span {
 /// What there is to show, with the widths of its texts.
 #[derive(Clone, Debug, Default)]
 pub struct Content {
-    /// The width of each workspace's name, and whether it's the shown one.
-    pub workspaces: Vec<(f32, bool)>,
-    pub paused: bool,
-    /// The width of the name of each mode that's on.
-    pub modes: Vec<f32>,
-    /// How many windows the shown workspace has.
-    pub windows: usize,
-    /// The width of the time, alone and with the date.
-    pub time: f32,
-    pub clock: f32,
-    /// The width of the title, while a player has something to play.
-    pub title: Option<f32>,
-    /// And that of how far it is, at its widest.
-    pub progress: f32,
-    /// The width of the network's rates.
-    pub network: f32,
-    /// Whether this PC has them.
-    pub volume: bool,
-    pub battery: bool,
-    /// Their widths, while there's something to show.
-    pub weather: Option<f32>,
-    pub keyboard: Option<f32>,
-    /// How many accounts have a ring.
-    pub limits: usize,
-    /// How many icons of the tray are pinned, while there is one.
-    pub tray: Option<usize>,
-    /// How many signs there are that something listens or looks.
-    pub capture: usize,
-    /// The width of what's said to run, beside the clock.
-    pub home: Option<f32>,
+    /// The widgets that show what's playing. They're among the widgets too.
+    pub tracks: Vec<(Item, TrackSize)>,
+    /// How many rings those have that show several.
+    pub rings: Vec<(Item, usize)>,
+    /// The widgets that have something to show, and how wide it is for those that aren't a ring.
+    pub widgets: Vec<(Item, Option<f32>)>,
+    /// How many small pictures each widget with several of them has.
+    pub icons: Vec<(Item, usize)>,
+    /// The widgets with a row of tabs.
+    pub tabs: Vec<(Item, TabsSize)>,
+    /// The widgets with a line of words that can be longer.
+    pub lines: Vec<(Item, LineSize)>,
     /// Whether to show that clicks go through.
     pub through: bool,
     /// Whether to show that the settings file has mistakes, or that there's a newer version.
     pub warning: bool,
-    /// The width of the bar's monitor over its height, while it shows a workspace, whose windows are on its map.
-    pub tiling: Option<f32>,
     /// Whether this is the main bar. The others go without the sections that are for the main one only.
     pub main: bool,
 }
 
-/// What's beside the workspaces, from their start.
+/// What there is of what's playing.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct TrackSize {
+    /// The width of the title.
+    pub title: f32,
+    /// And that of how far it is, at its widest.
+    pub progress: f32,
+    pub style: Style,
+    /// Whether there are bars, and the icon of the player.
+    pub bars: bool,
+    pub icon: bool,
+}
+
+/// What there is of a line of words and what's beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct LineSize {
+    /// The width of what's always said, and with the rest.
+    pub short: f32,
+    pub long: f32,
+    pub keeps: Keeps,
+    pub dots: [bool; 2],
+    /// How many signs there are.
+    pub signs: usize,
+    /// The width of what's said to run.
+    pub pill: Option<f32>,
+}
+
+/// What there is of a row of tabs and what's beside it.
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct Beside {
+pub struct TabsSize {
+    pub style: tabs::Style,
+    /// Whether they're narrow. `None` is once it's tight.
+    pub thin: Option<bool>,
+    /// The width of each name, and whether it's the current one.
+    pub tabs: Vec<(f32, bool)>,
+    /// The width of the bar's monitor over its height, if there's a map of its windows.
+    pub map: Option<f32>,
+    pub notes: Vec<NoteSize>,
+    /// How many windows have an icon.
+    pub windows: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct NoteSize {
+    /// Of words. A sign has none.
+    pub width: Option<f32>,
+    pub stays: bool,
+}
+
+/// A row of tabs and what's beside it, from the start of the section.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct TabPlaces {
+    pub tabs: Vec<Span>,
     /// The map of the windows.
-    pub layout: Option<Span>,
-    /// The sign that clicks go through.
-    pub through: Option<Span>,
-    pub paused: Option<Span>,
-    pub modes: Vec<Span>,
+    pub map: Option<Span>,
+    /// One for each, if it's there.
+    pub notes: Vec<Option<Span>>,
+    /// Those that are words, which are clicked.
+    pub words: Vec<usize>,
     /// The icons of windows that have a place.
     pub windows: Vec<Span>,
     /// How many more there are, which has the place of one icon.
     pub more: Option<Span>,
 }
 
-/// The clock, from its start.
+/// A line of words, from the start of its section.
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct ClockPlaces {
+pub struct LinePlaces {
     pub text: Span,
-    pub date: bool,
+    /// Whether it has all of its words.
+    pub long: bool,
     pub dots: Vec<Span>,
-    /// That a microphone or a camera is in use.
+    /// All of its signs, on one ground.
     pub signs: Option<Span>,
     /// What runs, or is about to start.
     pub pill: Option<Span>,
 }
 
-/// What of the media section is where, at rest or with the pointer over it.
+/// What of a track is where, at rest or with the pointer over it.
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct MediaParts {
+pub struct TrackParts {
     /// Back, play and next. One that isn't there then has none.
     pub controls: [Option<Span>; 3],
     pub equalizer: Option<Span>,
@@ -104,23 +135,23 @@ pub struct MediaParts {
     pub title: Span,
 }
 
-/// The media section, from its start.
+/// A section with what's playing, from its start.
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct MediaPlaces {
-    pub rest: MediaParts,
-    pub hovered: MediaParts,
+pub struct TrackPlaces {
+    pub rest: TrackParts,
+    pub hovered: TrackParts,
     /// The pill or the capsule.
     pub shell: Option<Span>,
     /// The cover, which reaches to an end of the island when nothing is beside it there.
     pub cover: Span,
     /// Whether it does at its left and right. Where it doesn't, it's round by itself.
     pub ends: [bool; 2],
-    /// Whether the clock is at its left, if they're one piece. The cover is behind both then.
+    /// Whether the other one is at its left, if it's one piece with one. The cover is behind both then.
     pub joined: Option<bool>,
 }
 
-impl MediaPlaces {
-    pub fn parts(&self, hovered: bool) -> &MediaParts {
+impl TrackPlaces {
+    pub fn parts(&self, hovered: bool) -> &TrackParts {
         if hovered { &self.hovered } else { &self.rest }
     }
 }
@@ -144,12 +175,13 @@ pub struct Places {
     /// What's behind them all.
     pub background: Option<Span>,
     pub items: Vec<Placed>,
-    /// From the start of the workspaces.
-    pub workspaces: Vec<Span>,
-    pub beside: Beside,
-    pub clock: ClockPlaces,
-    pub media: Option<MediaPlaces>,
-    pub tray: TrayPlaces,
+    /// Those that are on the bar.
+    pub tabs: Vec<(Item, TabPlaces)>,
+    pub lines: Vec<(Item, LinePlaces)>,
+    pub tracks: Vec<(Item, TrackPlaces)>,
+    /// The two that are one piece, with both there.
+    pub joined: Option<[Item; 2]>,
+    pub icons: Vec<(Item, IconPlaces)>,
     /// The sign for mistakes in the settings file or a newer version, at the end of an island, which is given first.
     pub warning: Option<(usize, Span)>,
 }
@@ -157,10 +189,10 @@ pub struct Places {
 /// What can be done to need less room.
 #[derive(Clone, Copy, PartialEq)]
 enum Step {
-    /// The date goes, unless it's before others.
-    Date,
-    PreferredDate,
-    /// The buttons of the workspaces get narrow.
+    /// Lines have only their short words, unless the rest is before others.
+    Long,
+    PreferredLong,
+    /// Tabs get narrow.
     Thin,
     /// The title gets short.
     Title,
@@ -168,35 +200,74 @@ enum Step {
     Layout,
     /// A few icons stand for all windows.
     Icons,
-    /// What runs isn't said beside the clock.
+    /// What runs isn't said beside a line.
     Pill,
-    /// The section goes, if it's on `auto`.
+    /// The section goes, but for what stays of one with tabs.
     Hide(Item),
 }
 
 /// What's done first when there's no room.
-const GIVES_WAY: [Step; 20] = [
-    Step::Date,
+const OWN_GIVE_WAY: [Step; 7] = [
+    Step::Long,
     Step::Thin,
-    Step::Hide(Item::Power),
     Step::Title,
-    Step::Hide(Item::Disk),
-    Step::Hide(Item::Keyboard),
     Step::Layout,
-    Step::Hide(Item::Tray),
-    Step::Hide(Item::Limits),
-    Step::Hide(Item::Network),
-    Step::Hide(Item::Memory),
-    Step::Hide(Item::Cpu),
-    Step::Hide(Item::Battery),
-    Step::Hide(Item::Weather),
     Step::Pill,
     Step::Icons,
-    Step::Hide(Item::Volume),
-    Step::Hide(Item::Media),
-    Step::PreferredDate,
-    Step::Hide(Item::Workspaces),
+    Step::PreferredLong,
 ];
+
+/// The same with each widget right after the section it names.
+static GIVES_WAY: LazyLock<Vec<Step>> = LazyLock::new(|| {
+    let mut all = OWN_GIVE_WAY.to_vec();
+    let mut waiting: Vec<_> = Item::all()
+        .iter()
+        .filter_map(|item| Some((*item, item.widget().filter(|spec| !spec.always)?)))
+        .collect();
+    // One may give way after another, which goes in first.
+    loop {
+        let before = waiting.len();
+        waiting.retain(|(item, spec)| {
+            let after =
+                |step: &Step| matches!(step, Step::Hide(other) if other.name() == spec.gives_way);
+            let at = all.iter().position(after).map(|at| at + 1);
+            // Or right before one: `before <name>`.
+            let before = spec.gives_way.strip_prefix("before ");
+            let before =
+                |step: &Step| matches!(step, Step::Hide(other) if Some(other.name()) == before);
+            let at = at.or_else(|| all.iter().position(before));
+            // Before anything, but for what only takes room off others.
+            let at = match spec.gives_way {
+                "layout" => all
+                    .iter()
+                    .position(|step| *step == Step::Layout)
+                    .map(|at| at + 1),
+                "first" => Some(
+                    all.iter()
+                        .position(|step| *step == Step::Title)
+                        .unwrap_or_default(),
+                ),
+                // After all that only gets shorter, but for words that are before others.
+                "late" => all.iter().position(|step| *step == Step::PreferredLong),
+                // After everything that only gets shorter, and all that doesn't go after this.
+                "last" => Some(all.len()),
+                // Right after the title has got short.
+                "early" => all
+                    .iter()
+                    .position(|step| *step == Step::Title)
+                    .map(|at| at + 1),
+                _ => at,
+            };
+            at.inspect(|at| all.insert(*at, Step::Hide(*item)))
+                .is_none()
+        });
+        if waiting.len() == before {
+            break;
+        }
+    }
+    all.extend(waiting.into_iter().map(|one| Step::Hide(one.0)));
+    all
+});
 
 /// How many places the icons of windows have when it's tight, with that of how many more there are.
 const ICON_SLOTS: usize = 4;
@@ -206,69 +277,75 @@ const ALMOST: f32 = 2.0;
 /// What the parts look like by the room there is.
 #[derive(Clone, Copy)]
 struct Room {
-    date: bool,
+    long: bool,
+    preferred_long: bool,
     thin: bool,
     long_title: bool,
     layout: bool,
     all_icons: bool,
     pill: bool,
-    /// Of the workspaces only the sign that clicks go through is left, which is always seen while it says something.
-    bare: bool,
+    /// Of which rows of tabs, by a bit for the place of each, only the notes are left that stay.
+    bare: u32,
 }
 
 impl Room {
     /// With all the room there can be.
-    fn enough(settings: &Settings, content: &Content) -> Self {
+    fn enough() -> Self {
         Self {
-            date: settings.clock.full_date != Date::Never,
-            thin: content.through || settings.workspaces.thin_buttons == Show::Always,
+            long: true,
+            preferred_long: true,
+            thin: false,
             long_title: true,
-            layout: settings.workspaces.show_layout,
+            layout: true,
             all_icons: true,
             pill: true,
-            bare: content.workspaces.is_empty(),
+            bare: 0,
         }
     }
 
-    fn give_way(&mut self, step: Step, settings: &Settings) {
-        let date = settings.clock.full_date;
+    fn give_way(&mut self, step: Step, content: &Content) {
         match step {
-            Step::Date => self.date &= date != Date::Auto,
-            Step::PreferredDate => self.date &= date != Date::Preferred,
-            Step::Thin => self.thin |= settings.workspaces.thin_buttons == Show::Auto,
+            Step::Long => self.long = false,
+            Step::PreferredLong => self.preferred_long = false,
+            Step::Thin => self.thin = true,
             Step::Title => self.long_title = false,
             Step::Layout => self.layout = false,
             Step::Pill => self.pill = false,
             Step::Icons => self.all_icons = false,
-            Step::Hide(Item::Workspaces) => {
-                self.bare |= settings.sections.workspaces == Show::Auto;
+            Step::Hide(item) => {
+                let at = content.tabs.iter().position(|one| one.0 == item);
+                self.bare |= at.map_or(0, bit);
             }
-            Step::Hide(_) => {}
         }
     }
 }
 
-/// The buttons, what's beside them, and how wide that is together.
-fn workspaces(settings: &Settings, content: &Content, room: Room) -> (Vec<Span>, Beside, f32) {
-    let rem = settings.theme.font_size;
-    let ours = &settings.workspaces;
+fn bit(at: usize) -> u32 {
+    1u32.checked_shl(at as u32).unwrap_or_default()
+}
+
+/// The tabs, what's beside them, and how wide that is together.
+fn tabs(rem: f32, content: &Content, room: Room, item: Item) -> Option<(TabPlaces, f32)> {
+    let at = content.tabs.iter().position(|one| one.0 == item)?;
+    let ours = &content.tabs[at].1;
+    let bare = room.bare & bit(at) != 0;
+    let thin = ours.thin.unwrap_or(room.thin);
     let gap = match ours.style {
-        WorkspaceStyle::Keys => 0.5,
-        WorkspaceStyle::Track => 0.0,
-        WorkspaceStyle::String => 0.125,
-        WorkspaceStyle::Solid => 0.375,
+        tabs::Style::Keys => 0.5,
+        tabs::Style::Track => 0.0,
+        tabs::Style::String => 0.125,
+        tabs::Style::Solid => 0.375,
     } * rem;
-    let mut spans = Vec::new();
+    let mut places = TabPlaces::default();
     let mut x = 0.0;
-    let named = ours.show_names && !room.bare;
-    for &(text, current) in content.workspaces.iter().filter(|_| named) {
+    for &(text, current) in ours.tabs.iter().filter(|_| !bare) {
         let width = match ours.style {
-            WorkspaceStyle::String if !current => 1.5 * rem,
-            WorkspaceStyle::String => (text + rem).max(2.75 * rem),
-            _ if room.thin => (text + 0.6 * rem).max(2.0 * rem),
+            tabs::Style::String if !current => 1.5 * rem,
+            tabs::Style::String => (text + rem).max(2.75 * rem),
+            _ if thin => (text + 0.6 * rem).max(2.0 * rem),
             _ => (text + 1.25 * rem).max(2.5 * rem),
         };
-        spans.push(Span { x, width });
+        places.tabs.push(Span { x, width });
         x += width + gap;
     }
     let mut end = (x - gap).max(0.0);
@@ -281,33 +358,30 @@ fn workspaces(settings: &Settings, content: &Content, room: Room) -> (Vec<Span>,
         end = span.end();
         span
     };
-    let mut beside = Beside::default();
-    if let Some(ratio) = content.tiling.filter(|_| room.layout && !room.bare) {
+    if let Some(ratio) = ours.map.filter(|_| room.layout && !bare) {
         // It has some room of its own around it.
-        beside.layout = Some(next(0.25, map::width(rem, ratio)));
+        places.map = Some(next(0.25, map::width(rem, ratio)));
     }
-    if content.through {
-        beside.through = Some(next(0.4, 1.2 * rem));
+    for (at, note) in ours.notes.iter().enumerate() {
+        let there = !bare || note.stays;
+        places.notes.push(there.then(|| match note.width {
+            Some(width) => next(0.6, width),
+            None => next(if note.stays { 0.4 } else { 0.5 }, 1.2 * rem),
+        }));
+        places.words.extend(note.width.map(|_| at));
     }
-    if room.bare {
-        return (spans, beside, end);
-    }
-    if ours.show_paused && content.paused {
-        beside.paused = Some(next(0.5, 1.2 * rem));
-    }
-    beside.modes = content.modes.iter().map(|text| next(0.6, *text)).collect();
-    if ours.show_icons && content.windows > 0 {
-        let few = !room.all_icons && content.windows > ICON_SLOTS;
-        let count = if few { ICON_SLOTS - 1 } else { content.windows };
-        beside.windows = (0..count)
+    if ours.windows > 0 && !bare {
+        let few = !room.all_icons && ours.windows > ICON_SLOTS;
+        let count = if few { ICON_SLOTS - 1 } else { ours.windows };
+        places.windows = (0..count)
             .map(|index| next(if index == 0 { 0.6 } else { 0.3 }, 1.25 * rem))
             .collect();
-        beside.more = few.then(|| next(0.25, 1.75 * rem));
+        places.more = few.then(|| next(0.25, 1.75 * rem));
     }
-    (spans, beside, end)
+    Some((places, end))
 }
 
-/// Of the signs that something listens or looks, by the font size: around them, each, and between them.
+/// Of the signs beside a line, by the font size: around them, each, and between them.
 pub const SIGN_PAD: f32 = 0.45;
 pub const SIGN: f32 = 1.05;
 pub const SIGN_GAP: f32 = 0.3;
@@ -316,22 +390,19 @@ fn signs_width(count: usize) -> f32 {
     2.0 * SIGN_PAD + count as f32 * SIGN + count.saturating_sub(1) as f32 * SIGN_GAP
 }
 
-fn clock(settings: &Settings, content: &Content, room: Room) -> (ClockPlaces, f32) {
-    let rem = settings.theme.font_size;
+fn line(rem: f32, content: &Content, room: Room, item: Item) -> Option<(LinePlaces, f32)> {
+    let ours = content.lines.iter().find(|one| one.0 == item)?.1;
     let (dot, gap) = (0.35 * rem, 0.5 * rem);
-    let (before, after) = match settings.clock.dot {
-        Dot::None => (false, false),
-        Dot::Before => (true, false),
-        Dot::After => (false, true),
-        Dot::Both => (true, true),
+    let [before, after] = ours.dots;
+    let long = match ours.keeps {
+        Keeps::Auto => room.long,
+        Keeps::Preferred => room.preferred_long,
+        Keeps::Always => true,
+        Keeps::Never => false,
     };
     let text = Span {
         x: if before { dot + gap } else { 0.0 },
-        width: if room.date {
-            content.clock
-        } else {
-            content.time
-        },
+        width: if long { ours.long } else { ours.short },
     };
     let mut dots = Vec::new();
     dots.extend(before.then_some(Span { x: 0.0, width: dot }));
@@ -341,31 +412,36 @@ fn clock(settings: &Settings, content: &Content, room: Room) -> (ClockPlaces, f3
     }));
     let width = dots.last().map_or(0.0, |dot| dot.end()).max(text.end());
     // They stay however little room there is, as nobody should miss them.
-    let signs = (content.capture > 0).then(|| Span {
+    let signs = (ours.signs > 0).then(|| Span {
         x: width + 0.6 * rem,
-        width: signs_width(content.capture) * rem,
+        width: signs_width(ours.signs) * rem,
     });
     let width = signs.map_or(width, |signs| signs.end());
-    let pill = content.home.filter(|_| room.pill);
+    let pill = ours.pill.filter(|_| room.pill);
     let pill = pill.map(|wide| Span {
         x: width + 0.7 * rem,
         width: wide,
     });
     let width = pill.map_or(width, |pill| pill.end());
-    let places = ClockPlaces {
+    let places = LinePlaces {
         text,
-        date: room.date,
+        long,
         dots,
         signs,
         pill,
     };
-    (places, width)
+    Some((places, width))
 }
 
-/// All of the media section but the cover, and how wide it is.
-fn media(settings: &Settings, content: &Content, room: Room) -> (MediaPlaces, f32) {
+/// All of what's playing but the cover, and how wide it is.
+fn track(
+    settings: &Settings,
+    content: &Content,
+    room: Room,
+    item: Item,
+) -> Option<(TrackPlaces, f32)> {
     let rem = settings.theme.font_size;
-    let ours = &settings.media;
+    let ours = content.tracks.iter().find(|one| one.0 == item)?.1;
     let style = ours.style;
     let (button, bead) = (1.75 * rem, 1.7 * rem);
     let skips = !content.through;
@@ -373,7 +449,7 @@ fn media(settings: &Settings, content: &Content, room: Room) -> (MediaPlaces, f3
     // Everything from `x` on, in the order it's in.
     let line = |x: f32, controls: [Option<Span>; 3]| {
         let mut x = x;
-        let equalizer = ours.equalizer.then(|| {
+        let equalizer = ours.bars.then(|| {
             let span = Span {
                 x,
                 width: 2.5 * rem,
@@ -381,7 +457,7 @@ fn media(settings: &Settings, content: &Content, room: Room) -> (MediaPlaces, f3
             x = span.end();
             span
         });
-        let icon = ours.app_icon.then(|| {
+        let icon = ours.icon.then(|| {
             let span = Span {
                 x: x + if x > 0.0 { 0.4 * rem } else { 0.0 },
                 width: 1.2 * rem,
@@ -389,7 +465,7 @@ fn media(settings: &Settings, content: &Content, room: Room) -> (MediaPlaces, f3
             x = span.end();
             span
         });
-        MediaParts {
+        TrackParts {
             controls,
             equalizer,
             icon,
@@ -412,7 +488,7 @@ fn media(settings: &Settings, content: &Content, room: Room) -> (MediaPlaces, f3
     };
     let inset = 0.15 * rem;
     let (mut rest, mut hovered, mut shell) = match style {
-        MediaStyle::Pill => {
+        Style::Pill => {
             let (controls, end) = row(inset, bead);
             let parts = line(end + inset, controls);
             let shell = Span {
@@ -421,13 +497,13 @@ fn media(settings: &Settings, content: &Content, room: Room) -> (MediaPlaces, f3
             };
             (parts.clone(), parts, Some(shell))
         }
-        MediaStyle::Capsule => {
+        Style::Capsule => {
             let (controls, end) = row(inset, button);
             let parts = line(end, controls);
             (parts.clone(), parts, Some(Span::default()))
         }
         // Play stays where it is, and the others come out behind it, or a click on it would hit another.
-        MediaStyle::Tucked => {
+        Style::Tucked => {
             let play = Span {
                 x: 0.0,
                 width: 2.0 * rem,
@@ -440,12 +516,12 @@ fn media(settings: &Settings, content: &Content, room: Room) -> (MediaPlaces, f3
             let rest = line(play.end(), [None, Some(play), None]);
             (rest, line(more[1].end(), out), None)
         }
-        MediaStyle::Off => {
+        Style::Off => {
             let parts = line(0.0, [None; 3]);
             (parts.clone(), parts, None)
         }
         // They come out between the bars and the title.
-        MediaStyle::Modern => {
+        Style::Modern => {
             let rest = line(0.0, [None; 3]);
             let from = (rest.icon.unwrap_or(rest.title).x - 0.25 * rem).max(0.0);
             let out = [0.0, 1.0, 2.0].map(|at| {
@@ -459,7 +535,7 @@ fn media(settings: &Settings, content: &Content, room: Room) -> (MediaPlaces, f3
                 x: span.x + shift,
                 ..span
             };
-            let hovered = MediaParts {
+            let hovered = TrackParts {
                 controls: out,
                 icon: rest.icon.map(moved),
                 title: moved(rest.title),
@@ -470,9 +546,9 @@ fn media(settings: &Settings, content: &Content, room: Room) -> (MediaPlaces, f3
     };
     // Room for what comes out is kept beside the title, so that the island doesn't change its width under the pointer.
     let shift = hovered.title.x - rest.title.x;
-    let least = content.progress.max(4.0 * rem) + shift;
+    let least = ours.progress.max(4.0 * rem) + shift;
     let most = if room.long_title { 14.0 } else { 6.0 } * rem;
-    let text = content.title.unwrap_or_default().ceil();
+    let text = ours.title.ceil();
     // One that's hardly longer has all of its room: it would lose a part of a letter, and there's nothing to scroll for.
     let most = if text <= most + ALMOST * rem {
         text.max(most)
@@ -482,11 +558,11 @@ fn media(settings: &Settings, content: &Content, room: Room) -> (MediaPlaces, f3
     rest.title.width = text.clamp(6.0 * rem, most).max(least);
     hovered.title.width = rest.title.width - shift;
     let mut width = rest.title.end();
-    if let Some(shell) = shell.as_mut().filter(|_| style == MediaStyle::Capsule) {
+    if let Some(shell) = shell.as_mut().filter(|_| style == Style::Capsule) {
         width += 0.75 * rem;
         shell.width = width;
     }
-    let places = MediaPlaces {
+    let places = TrackPlaces {
         rest,
         hovered,
         shell,
@@ -494,48 +570,38 @@ fn media(settings: &Settings, content: &Content, room: Room) -> (MediaPlaces, f3
         ends: [false; 2],
         joined: None,
     };
-    (places, width)
+    Some((places, width))
 }
 
-fn show(settings: &Settings, content: &Content, item: Item) -> Show {
+/// Whether a section is on this bar, with something to show.
+fn show(settings: &Settings, content: &Content, item: Item) -> bool {
     let sections = &settings.sections;
-    let there = |there: bool, show: Show| if there { show } else { Show::Never };
     if !content.main && settings.bar.primary_monitor_only.contains(&item) {
-        return Show::Never;
+        return false;
     }
     match item {
-        Item::Workspaces => sections.workspaces,
-        Item::Clock => Show::Always,
-        Item::Media => there(content.title.is_some(), sections.media),
-        Item::Volume => there(content.volume, sections.volume),
-        Item::Battery => there(content.battery, sections.battery),
-        Item::Weather => there(content.weather.is_some(), sections.weather),
-        Item::Keyboard => there(content.keyboard.is_some(), sections.keyboard),
-        // The pins still say something while nobody can click them.
-        Item::Tray => {
-            let some = |pins: usize| pins > 0 || !content.through;
-            there(content.tray.is_some_and(some), sections.tray)
-        }
-        Item::Limits => there(content.limits > 0, sections.limits),
-        Item::Network => sections.network,
-        Item::Cpu => sections.cpu,
-        Item::Memory => sections.memory,
-        Item::Disk => sections.disk,
         // Nobody can click it then.
-        Item::Power => there(!content.through, sections.power),
-        Item::Gear => there(!content.through, sections.gear),
+        Item::Gear => !content.through && sections.gear,
+        _ => {
+            content.widgets.iter().any(|one| one.0 == item)
+                // The pictures still say something while nobody can click them.
+                && !(content.through && content.icons.contains(&(item, 0)))
+                && item.widget().is_some_and(|spec| {
+                    sections.on(spec) && !(content.through && spec.clicks)
+                })
+        }
     }
 }
 
-/// The pinned icons of the tray, from the start of their section, and after them what opens the rest.
+/// Small pictures, from the start of their section, and after them what opens the flyout.
 #[derive(Clone, Debug, PartialEq, Default)]
-pub struct TrayPlaces {
+pub struct IconPlaces {
     pub pins: Vec<Span>,
     /// Not while clicks go through.
     pub more: Option<Span>,
 }
 
-fn tray(rem: f32, content: &Content) -> (TrayPlaces, f32) {
+fn icons(rem: f32, content: &Content, pins: usize) -> (IconPlaces, f32) {
     const GAP: f32 = 0.5;
     let mut end = -GAP * rem;
     let mut next = |width: f32| {
@@ -546,35 +612,36 @@ fn tray(rem: f32, content: &Content) -> (TrayPlaces, f32) {
         end = span.end();
         span
     };
-    let pins = content.tray.unwrap_or_default();
-    let places = TrayPlaces {
-        pins: (0..pins).map(|_| next(crate::tray::PICTURE)).collect(),
+    let places = IconPlaces {
+        pins: (0..pins).map(|_| next(crate::flyout::PICTURE)).collect(),
         more: (!content.through).then(|| next(1.2)),
     };
     (places, end.max(0.0))
 }
 
-/// Where each account's ring is, from the start of their section.
-pub fn limit_x(rem: f32, at: usize) -> f32 {
+/// Where each ring is of a section that has several, from its start.
+pub fn ring_x(rem: f32, at: usize) -> f32 {
     (2.0 + DIAL_GAP) * rem * at as f32
 }
 
 /// Between dials, by the font size.
 const DIAL_GAP: f32 = 0.4;
 
+/// How wide a widget is that isn't a ring.
+fn labelled(content: &Content, item: Item) -> Option<f32> {
+    content.widgets.iter().find(|one| one.0 == item)?.1
+}
+
+fn rings(content: &Content, item: Item) -> Option<usize> {
+    Some(content.rings.iter().find(|one| one.0 == item)?.1)
+}
+
 /// The dials stand closer together than other things do.
-fn is_dial(item: Item) -> bool {
-    matches!(
-        item,
-        Item::Volume
-            | Item::Cpu
-            | Item::Memory
-            | Item::Disk
-            | Item::Battery
-            | Item::Limits
-            | Item::Power
-            | Item::Gear
-    )
+fn is_dial(content: &Content, item: Item) -> bool {
+    let is_wide = content.tracks.iter().any(|one| one.0 == item)
+        || content.tabs.iter().any(|one| one.0 == item)
+        || content.lines.iter().any(|one| one.0 == item);
+    item.widget().is_some() && labelled(content, item).is_none() && !is_wide || item == Item::Gear
 }
 
 /// Where each island starts, given their widths, and what has to be in the center: in which island, and how far from its start.
@@ -651,20 +718,22 @@ pub fn places(settings: &Settings, bar_width: f32, content: &Content) -> Places 
     let rem = settings.theme.font_size;
     let pad = 0.75 * rem;
 
-    let width = |item, room: Room| match item {
-        Item::Workspaces => workspaces(settings, content, room).2,
-        Item::Clock => clock(settings, content, room).1,
-        Item::Media => media(settings, content, room).1,
-        Item::Network => content.network,
-        Item::Weather => content.weather.unwrap_or_default(),
-        Item::Keyboard => content.keyboard.unwrap_or_default(),
-        Item::Tray => tray(rem, content).1,
-        Item::Limits => limit_x(rem, content.limits) - DIAL_GAP * rem,
-        _ => 2.0 * rem,
+    let width = |item, room: Room| match (
+        rings(content, item),
+        content.icons.iter().find(|one| one.0 == item),
+    ) {
+        (Some(many), _) => ring_x(rem, many) - DIAL_GAP * rem,
+        (_, Some(&(_, pins))) => icons(rem, content, pins).1,
+        _ => {
+            let wide = track(settings, content, room, item).map(|one| one.1);
+            let wide = wide.or_else(|| Some(tabs(rem, content, room, item)?.1));
+            let wide = wide.or_else(|| Some(line(rem, content, room, item)?.1));
+            wide.unwrap_or_else(|| labelled(content, item).unwrap_or(2.0 * rem))
+        }
     };
-    let join = |a: Item, b: Item| settings.media.join_clock && are_joinable(&[a, b]);
+    let join = |a: Item, b: Item| settings.pair([a, b]).is_some_and(|pair| pair.on);
     let between = |a, b| {
-        if is_dial(a) && is_dial(b) {
+        if is_dial(content, a) && is_dial(content, b) {
             DIAL_GAP * rem
         } else if join(a, b) {
             0.7 * pad
@@ -679,7 +748,7 @@ pub fn places(settings: &Settings, bar_width: f32, content: &Content) -> Places 
 
     let mut islands = settings.arrangement.groups();
     for island in &mut islands {
-        island.retain(|item| show(settings, content, *item) != Show::Never);
+        island.retain(|item| show(settings, content, *item));
     }
     let mark = if content.warning {
         1.2 * rem + pad
@@ -698,25 +767,23 @@ pub fn places(settings: &Settings, bar_width: f32, content: &Content) -> Places 
                 * there.len().saturating_sub(1) as f32
     };
     let (from, to) = limits(settings, bar_width);
-    let mut room = Room::enough(settings, content);
-    // Any piece of the workspaces can be off or have nothing to say.
+    let mut room = Room::enough();
+    // Any piece of one with tabs can be off or have nothing to say.
+    let has_tabs = |item: Item| content.tabs.iter().any(|one| one.0 == item);
     let clear = |islands: &mut Vec<Vec<Item>>, room: Room| {
-        if width(Item::Workspaces, room) <= 0.0 {
-            for island in islands {
-                island.retain(|item| *item != Item::Workspaces);
-            }
+        for island in islands {
+            island.retain(|item| !has_tabs(*item) || width(*item, room) > 0.0);
         }
     };
     clear(&mut islands, room);
-    for step in GIVES_WAY {
+    for &step in GIVES_WAY.iter() {
         if all(&islands, room) <= to - from {
             break;
         }
-        room.give_way(step, settings);
+        room.give_way(step, content);
         clear(&mut islands, room);
         if let Step::Hide(item) = step
-            && item != Item::Workspaces
-            && show(settings, content, item) == Show::Auto
+            && !has_tabs(item)
         {
             islands
                 .iter_mut()
@@ -775,18 +842,27 @@ pub fn places(settings: &Settings, bar_width: f32, content: &Content) -> Places 
     }
 
     // Whole pixels, so that text stays sharp.
-    let there = islands
-        .iter()
-        .flatten()
-        .any(|item| *item == Item::Workspaces);
-    let (workspaces, beside, _) = workspaces(settings, content, room);
+    let there = |item: Item| islands.iter().flatten().any(|other| *other == item);
     let mut places = Places {
         rem,
         islands: vec![None; islands.len()],
-        workspaces,
-        beside: if there { beside } else { Beside::default() },
-        clock: clock(settings, content, room).0,
-        tray: tray(rem, content).0,
+        tabs: content
+            .tabs
+            .iter()
+            .filter(|one| there(one.0))
+            .filter_map(|&(item, _)| Some((item, tabs(rem, content, room, item)?.0)))
+            .collect(),
+        lines: content
+            .lines
+            .iter()
+            .filter(|one| there(one.0))
+            .filter_map(|&(item, _)| Some((item, line(rem, content, room, item)?.0)))
+            .collect(),
+        icons: content
+            .icons
+            .iter()
+            .map(|&(item, pins)| (item, icons(rem, content, pins).0))
+            .collect(),
         curves: curves.clone(),
         background: (bar.gradient != Gradient::Disabled).then_some(Span {
             x: 0.0,
@@ -827,7 +903,7 @@ pub fn places(settings: &Settings, bar_width: f32, content: &Content) -> Places 
                 x,
                 width: width(item, room),
             };
-            if item == Item::Media {
+            if let Some((track, _)) = track(settings, content, room, item) {
                 let beside = |at: Option<usize>| {
                     let other = *items.get(at?)?;
                     join(item, other).then(|| width(other, room) + between(item, other))
@@ -842,15 +918,19 @@ pub fn places(settings: &Settings, bar_width: f32, content: &Content) -> Places 
                 let to_end = |side: usize| if ends[side] { end(side) } else { pad / 2.0 };
                 let before = left.unwrap_or_default() + to_end(0);
                 let after = right.unwrap_or_default() + to_end(1);
-                places.media = Some(MediaPlaces {
+                let track = TrackPlaces {
                     cover: Span {
                         x: -before,
                         width: span.width + before + after,
                     },
                     ends,
                     joined: left.or(right).map(|_| left.is_some()),
-                    ..media(settings, content, room).0
-                });
+                    ..track
+                };
+                places.tracks.push((item, track));
+            }
+            if let Some(&next) = items.get(index + 1).filter(|next| join(item, **next)) {
+                places.joined.get_or_insert([item, next]);
             }
             places.items.push(Placed {
                 item,
@@ -867,35 +947,19 @@ pub fn places(settings: &Settings, bar_width: f32, content: &Content) -> Places 
     places
 }
 
-impl Hit {
-    pub fn is_workspaces(self) -> bool {
-        matches!(
-            self,
-            Hit::Workspace(_) | Hit::Workspaces | Hit::Mode(_) | Hit::Window(_)
-        )
-    }
-
-    pub fn is_media(self) -> bool {
-        matches!(
-            self,
-            Hit::Title | Hit::PlayPause | Hit::Previous | Hit::Next
-        )
-    }
-}
-
 /// How much of the cover shows along its width: places and opacities, both from 0 to 1. It shows in full over the 40% it
 /// starts from, then eases out, and is gone `end` before the other side, where a rounded corner can begin.
-pub fn cover_stops(art: BarArt, end: f32) -> Vec<(f32, f32)> {
+pub fn cover_stops(art: Cover, end: f32) -> Vec<(f32, f32)> {
     let gone = (1.0 - end).clamp(0.5, 1.0);
     let fade = (0..=8)
         .map(|i| i as f32 / 8.0)
         .map(|t| (0.4 + (gone - 0.4) * t, 1.0 - t * t * (3.0 - 2.0 * t)));
     match art {
-        BarArt::Off => vec![(0.0, 0.0), (1.0, 0.0)],
-        BarArt::Full => vec![(0.0, 1.0), (1.0, 1.0)],
-        BarArt::Left => fade.collect(),
-        BarArt::Right => fade.rev().map(|(at, alpha)| (1.0 - at, alpha)).collect(),
-        BarArt::Center => {
+        Cover::Off => vec![(0.0, 0.0), (1.0, 0.0)],
+        Cover::Full => vec![(0.0, 1.0), (1.0, 1.0)],
+        Cover::Left => fade.collect(),
+        Cover::Right => fade.rev().map(|(at, alpha)| (1.0 - at, alpha)).collect(),
+        Cover::Center => {
             let right: Vec<_> = fade.map(|(at, alpha)| (0.5 + at / 2.0, alpha)).collect();
             right
                 .iter()
@@ -907,9 +971,9 @@ pub fn cover_stops(art: BarArt, end: f32) -> Vec<(f32, f32)> {
     }
 }
 
-/// The same behind the clock and the media section as one piece. Where something else follows on the bar, it's eased out over
+/// The same behind two sections that are one piece. Where something else follows on the bar, it's eased out over
 /// `soft` of the width, so that nobody sees where they end.
-pub fn joined_stops(art: BarArt, end: f32, ends: [bool; 2], soft: f32) -> Vec<(f32, f32)> {
+pub fn joined_stops(art: Cover, end: f32, ends: [bool; 2], soft: f32) -> Vec<(f32, f32)> {
     let stops = cover_stops(art, end);
     let of = |at: f32| {
         let next = stops.partition_point(|stop| stop.0 < at);
@@ -931,24 +995,20 @@ pub fn joined_stops(art: BarArt, end: f32, ends: [bool; 2], soft: f32) -> Vec<(f
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
-    /// By its place in the row.
-    Workspace(usize),
-    /// Between them, where the wheel still switches.
-    Workspaces,
+    /// One of a widget's tabs, by its place in the row. What's between them is the widget as a whole.
+    Tab(Item, usize),
+    /// The map of the windows beside them.
+    Map(Item),
+    /// Words beside them, by the place among the notes.
+    Note(Item, usize),
+    /// By the place of its icon.
+    Window(Item, usize),
     /// The sign for mistakes in the settings file, or a newer version.
     Warning,
-    /// The map of the windows.
-    Layout,
-    /// One of the modes that are on.
-    Mode(usize),
-    /// By the place of its icon.
-    Window(usize),
-    PlayPause,
-    Previous,
-    Next,
-    Title,
-    /// A pinned icon of the tray, by its place.
-    Tray(usize),
+    /// One of the controls of what's playing.
+    Control(Item, Control),
+    /// One of the small pictures of a widget, by its place.
+    Icon(Item, usize),
     /// Anything else, as a whole.
     Item(Item),
 }
@@ -958,8 +1018,9 @@ fn away_from(span: Span, x: f32) -> f32 {
 }
 
 impl Places {
-    /// What's at `x`, measured from the start of the bar. The height doesn't count, so the edge of the screen works too.
-    pub fn hit(&self, x: f32, media_hovered: bool) -> Option<Hit> {
+    /// What's at `x`, measured from the start of the bar. The height doesn't count, so the edge of the screen works too. The
+    /// controls of what's playing are elsewhere while the pointer is known to be on it, which is `hovered` then.
+    pub fn hit(&self, x: f32, hovered: Option<Item>) -> Option<Hit> {
         if self.on_warning(x) {
             return Some(Hit::Warning);
         }
@@ -974,54 +1035,100 @@ impl Places {
             .filter(|placed| placed.island == number)
             .min_by(|a, b| away(a.span).total_cmp(&away(b.span)))?;
         let inside = inside - placed.span.x;
-        Some(match (placed.item, &self.media) {
-            (Item::Workspaces, _) => {
-                let on = |spans: &[Span]| spans.iter().position(|span| span.contains(inside));
-                // The icons and names are small, so half the space around them is theirs too.
-                let near = |span: &Span| {
-                    (span.x - 0.15 * self.rem..span.end() + 0.15 * self.rem).contains(&inside)
-                };
-                let beside = &self.beside;
-                if let Some(index) = on(&self.workspaces) {
-                    Hit::Workspace(index)
-                } else if beside.layout.is_some_and(|span| span.contains(inside)) {
-                    Hit::Layout
-                } else if let Some(index) = beside.modes.iter().position(near) {
-                    Hit::Mode(index)
-                } else if let Some(index) = beside.windows.iter().position(near) {
-                    Hit::Window(index)
-                } else {
-                    Hit::Workspaces
-                }
-            }
-            (Item::Media, Some(media)) => {
-                let parts = media.parts(media_hovered);
+        if let Some(places) = self.tabs_of(placed.item) {
+            return Some(self.hit_tabs(placed.item, places, inside));
+        }
+        Some(match (placed.item, self.track(placed.item)) {
+            (item, Some(track)) => {
+                let parts = track.parts(hovered == Some(item));
                 let [back, play, next] = parts.controls;
                 // Without controls the bars aren't one either.
-                let none = media.hovered.controls.iter().all(Option::is_none);
-                let bars = if none { Hit::Title } else { Hit::PlayPause };
+                let none = track.hovered.controls.iter().all(Option::is_none);
+                let whole = Hit::Item(item);
+                let control = |which| Hit::Control(item, which);
+                let bars = if none { whole } else { control(Control::Play) };
                 [
-                    (back, Hit::Previous),
-                    (play, Hit::PlayPause),
-                    (next, Hit::Next),
+                    (back, control(Control::Previous)),
+                    (play, control(Control::Play)),
+                    (next, control(Control::Next)),
                     (parts.equalizer, bars),
-                    (parts.icon, Hit::Title),
-                    (Some(parts.title), Hit::Title),
+                    (parts.icon, whole),
+                    (Some(parts.title), whole),
                 ]
                 .into_iter()
                 .filter_map(|(span, hit)| Some((away_from(span?, inside), hit)))
                 .min_by(|a, b| a.0.total_cmp(&b.0))?
                 .1
             }
-            (Item::Tray, _) => {
-                let pins = self.tray.pins.iter().enumerate();
-                let pins = pins.map(|(at, span)| (away_from(*span, inside), Hit::Tray(at)));
-                let more = self.tray.more.iter();
-                let more = more.map(|span| (away_from(*span, inside), Hit::Item(Item::Tray)));
-                pins.chain(more).min_by(|a, b| a.0.total_cmp(&b.0))?.1
-            }
-            (item, _) => Hit::Item(item),
+            (item, _) => match self.icons_of(item) {
+                Some(places) => {
+                    let pins = places.pins.iter().enumerate();
+                    let pins =
+                        pins.map(|(at, span)| (away_from(*span, inside), Hit::Icon(item, at)));
+                    let more = places.more.iter();
+                    let more = more.map(|span| (away_from(*span, inside), Hit::Item(item)));
+                    pins.chain(more).min_by(|a, b| a.0.total_cmp(&b.0))?.1
+                }
+                None => Hit::Item(item),
+            },
         })
+    }
+
+    fn hit_tabs(&self, item: Item, places: &TabPlaces, inside: f32) -> Hit {
+        // The icons and words are small, so half the space around them is theirs too.
+        let near = |span: &Span| {
+            (span.x - 0.15 * self.rem..span.end() + 0.15 * self.rem).contains(&inside)
+        };
+        let mut words = places.words.iter().copied();
+        if let Some(index) = places.tabs.iter().position(|span| span.contains(inside)) {
+            Hit::Tab(item, index)
+        } else if places.map.is_some_and(|span| span.contains(inside)) {
+            Hit::Map(item)
+        } else if let Some(at) = words.find(|at| places.notes[*at].as_ref().is_some_and(near)) {
+            Hit::Note(item, at)
+        } else if let Some(index) = places.windows.iter().position(near) {
+            Hit::Window(item, index)
+        } else {
+            Hit::Item(item)
+        }
+    }
+
+    /// Where the tabs of a widget are and what's beside them, from the start of its section.
+    pub fn tabs_of(&self, item: Item) -> Option<&TabPlaces> {
+        self.tabs.iter().find(|one| one.0 == item).map(|one| &one.1)
+    }
+
+    /// Where a widget's line is and what's beside it, from the start of its section.
+    pub fn line_of(&self, item: Item) -> Option<&LinePlaces> {
+        self.lines
+            .iter()
+            .find(|one| one.0 == item)
+            .map(|one| &one.1)
+    }
+
+    /// Where the parts of what's playing are, from the start of its section.
+    pub fn track(&self, item: Item) -> Option<&TrackPlaces> {
+        self.tracks
+            .iter()
+            .find(|one| one.0 == item)
+            .map(|one| &one.1)
+    }
+
+    /// The section with what's playing that this is on.
+    pub fn track_under(&self, hit: Option<Hit>) -> Option<Item> {
+        match hit? {
+            Hit::Control(item, _) => Some(item),
+            Hit::Item(item) => self.track(item).map(|_| item),
+            _ => None,
+        }
+    }
+
+    /// Where the small pictures of a widget are, from the start of its section.
+    pub fn icons_of(&self, item: Item) -> Option<&IconPlaces> {
+        self.icons
+            .iter()
+            .find(|one| one.0 == item)
+            .map(|one| &one.1)
     }
 
     /// Whether the warning is at `x`, with half the space around it.
@@ -1051,17 +1158,111 @@ impl Places {
 
 #[cfg(test)]
 mod tests {
+    fn volume() -> crate::settings::Item {
+        crate::settings::Item::named("volume").expect("it's built in")
+    }
+
+    use crate::settings::test_items::{battery, clock, cpu, disk, media, memory, workspaces};
+    fn network() -> crate::settings::Item {
+        crate::settings::Item::named("network").expect("it's built in")
+    }
+
     use super::*;
+
+    fn power() -> Item {
+        Item::named("power").unwrap()
+    }
+
+    /// What's playing, with a title as wide as that.
+    fn track(title: f32) -> Vec<(Item, TrackSize)> {
+        let size = TrackSize {
+            title,
+            progress: 70.0,
+            bars: true,
+            icon: true,
+            ..TrackSize::default()
+        };
+        vec![(media(), size)]
+    }
+
+    fn the_track(places: &Places) -> TrackPlaces {
+        places.track(media()).expect("it's there").clone()
+    }
+
+    const LINE: LineSize = LineSize {
+        short: 60.0,
+        long: 180.0,
+        keeps: Keeps::Auto,
+        dots: [false; 2],
+        signs: 0,
+        pill: None,
+    };
+
+    /// As usual, but with this line.
+    fn with_line(line: LineSize) -> Content {
+        Content {
+            lines: vec![(clock(), line)],
+            ..content()
+        }
+    }
+
+    fn the_line(places: &Places) -> LinePlaces {
+        places.line_of(clock()).expect("it's there").clone()
+    }
+
+    fn three_tabs() -> TabsSize {
+        TabsSize {
+            tabs: vec![(8.0, false), (8.0, true), (8.0, false)],
+            ..TabsSize::default()
+        }
+    }
+
+    const SIGN: NoteSize = NoteSize {
+        width: None,
+        stays: false,
+    };
+    /// A sign that's always there.
+    const STAYS: NoteSize = NoteSize {
+        width: None,
+        stays: true,
+    };
+
+    fn words(width: f32) -> NoteSize {
+        NoteSize {
+            width: Some(width),
+            stays: false,
+        }
+    }
+
+    /// As usual, but with these tabs.
+    fn with_tabs(tabs: TabsSize) -> Content {
+        Content {
+            tabs: vec![(workspaces(), tabs)],
+            ..content()
+        }
+    }
+
+    /// Where the tabs are and what's beside them, if they're there.
+    fn the_tabs(places: &Places) -> TabPlaces {
+        places.tabs_of(workspaces()).cloned().unwrap_or_default()
+    }
 
     fn content() -> Content {
         Content {
-            workspaces: vec![(8.0, false), (8.0, true), (8.0, false)],
-            time: 60.0,
-            clock: 180.0,
-            title: Some(120.0),
-            progress: 70.0,
-            network: 200.0,
-            volume: true,
+            tabs: vec![(workspaces(), three_tabs())],
+            lines: vec![(clock(), LINE)],
+            tracks: track(120.0),
+            widgets: vec![
+                (clock(), None),
+                (workspaces(), None),
+                (media(), None),
+                (network(), Some(200.0)),
+                (power(), None),
+                (volume(), None),
+                (cpu(), None),
+                (memory(), None),
+                (disk(), None),
+            ],
             main: true,
             ..Content::default()
         }
@@ -1085,10 +1286,12 @@ mod tests {
 
     #[test]
     fn islands_sit_together_in_the_middle() {
-        for style in WorkspaceStyle::ALL {
-            let mut settings = Settings::default();
-            settings.workspaces.style = *style;
-            let places = places(&settings, 2560.0, &content());
+        for style in tabs::Style::ALL {
+            let content = with_tabs(TabsSize {
+                style: *style,
+                ..three_tabs()
+            });
+            let places = places(&Settings::default(), 2560.0, &content);
             let [first, second, third] = three(&places);
             assert_eq!((second.x - first.end(), third.x - second.end()), (9.0, 9.0));
             assert!((first.x + third.end() - 2560.0).abs() <= 1.0);
@@ -1104,16 +1307,54 @@ mod tests {
             &settings,
             2560.0,
             &Content {
-                battery: true,
-                weather: Some(50.0),
-                keyboard: Some(20.0),
-                limits: 2,
-                tray: Some(2),
-                tiling: Some(16.0 / 9.0),
-                ..content()
+                rings: vec![(Item::named("limits").unwrap(), 2)],
+                widgets: crate::widget::ALL
+                    .iter()
+                    .filter_map(|spec| {
+                        Some((
+                            Item::named(spec.name)?,
+                            (![
+                                "workspaces",
+                                "media",
+                                "hue",
+                                "power",
+                                "cpu",
+                                "memory",
+                                "disk",
+                                "battery",
+                            ]
+                            .contains(&spec.name))
+                            .then_some(40.0),
+                        ))
+                    })
+                    .collect(),
+                icons: vec![(Item::named("tray").unwrap(), 2)],
+                ..with_tabs(TabsSize {
+                    map: Some(16.0 / 9.0),
+                    ..three_tabs()
+                })
             },
         );
-        assert_eq!(places.items.len(), Item::ALL.len());
+        // Each that has something to show here. Others are not this test's to count.
+        for item in [
+            workspaces(),
+            clock(),
+            media(),
+            volume(),
+            network(),
+            cpu(),
+            memory(),
+            disk(),
+            battery(),
+            Item::named("weather").unwrap(),
+            Item::named("keyboard").unwrap(),
+            Item::named("tray").unwrap(),
+            Item::named("limits").unwrap(),
+            power(),
+            Item::Gear,
+        ] {
+            assert!(places.item(item).is_some(), "{item:?}");
+        }
         for (number, island) in places.islands.iter().enumerate() {
             let mut end = 0.0;
             for placed in places.items.iter().filter(|placed| placed.island == number) {
@@ -1126,66 +1367,82 @@ mod tests {
 
     #[test]
     fn sections_give_way_in_order_until_the_rest_fits() {
-        let mut before = Item::ALL.len();
+        let mut before = Item::all().len();
         for width in (400..2000).rev().step_by(50) {
             let places = places(&Settings::default(), width as f32, &content());
             let shown = items(&places);
             assert!(shown.len() <= before, "something came back at {width}");
             before = shown.len();
-            assert!(shown.contains(&Item::Clock) && shown.contains(&Item::Workspaces));
+            assert!(shown.contains(&clock()) && shown.contains(&workspaces()));
             // Whatever went before media goes before it at every width.
-            assert!(shown.contains(&Item::Media) || !shown.contains(&Item::Network));
+            assert!(shown.contains(&media()) || !shown.contains(&network()));
         }
         let narrow = places(&Settings::default(), 400.0, &content());
-        assert_eq!(items(&narrow), [Item::Workspaces, Item::Clock, Item::Gear]);
-        let forced = places(&with(r#"{"sections":{"cpu":true}}"#), 500.0, &content());
-        assert!(items(&forced).contains(&Item::Cpu));
+        assert_eq!(items(&narrow), [workspaces(), clock(), Item::Gear]);
     }
 
     #[test]
-    fn what_runs_is_beside_the_clock() {
+    fn what_runs_is_beside_a_line() {
         let settings = Settings::default();
-        let clock = |home, bar| {
-            let content = Content { home, ..content() };
-            let places = places(&settings, bar, &content);
-            let span = places.item(Item::Clock).unwrap().span;
-            (span.width, places.clock)
+        let line = |pill, bar| {
+            let places = places(&settings, bar, &with_line(LineSize { pill, ..LINE }));
+            (places.item(clock()).unwrap().span.width, the_line(&places))
         };
-        let (bare, places) = clock(None, 2560.0);
+        let (bare, places) = line(None, 2560.0);
         assert_eq!(places.pill, None);
-        let (wide, places) = clock(Some(99.0), 2560.0);
+        let (wide, places) = line(Some(99.0), 2560.0);
         let pill = places.pill.unwrap();
         assert!(pill.x > places.text.end() && pill.width == 99.0);
         assert!((wide - pill.end()).abs() < 0.01 && wide > bare + 99.0);
-        // The time stays when there's no room.
-        assert_eq!(clock(Some(99.0), 400.0).1.pill, None);
+        // The words stay when there's no room.
+        assert_eq!(line(Some(99.0), 400.0).1.pill, None);
     }
 
     #[test]
-    fn that_something_listens_is_always_said() {
+    fn signs_beside_a_line_always_stay() {
         let settings = Settings::default();
-        let clock = |capture, bar| {
-            let content = Content {
-                capture,
-                home: Some(99.0),
-                ..content()
+        let line = |signs, bar| {
+            let line = LineSize {
+                signs,
+                pill: Some(99.0),
+                ..LINE
             };
-            places(&settings, bar, &content).clock
+            the_line(&places(&settings, bar, &with_line(line)))
         };
-        assert_eq!(clock(0, 2560.0).signs, None);
-        let one = clock(1, 2560.0);
+        assert_eq!(line(0, 2560.0).signs, None);
+        let one = line(1, 2560.0);
         let (signs, pill) = (one.signs.unwrap(), one.pill.unwrap());
         assert!(signs.x > one.text.end() && pill.x > signs.end());
-        assert!(clock(2, 2560.0).signs.unwrap().width > signs.width);
-        let narrow = clock(2, 400.0);
+        assert!(line(2, 2560.0).signs.unwrap().width > signs.width);
+        let narrow = line(2, 400.0);
         assert!(narrow.signs.is_some() && narrow.pill.is_none());
+    }
+
+    #[test]
+    fn built_in_sections_give_way_as_they_always_have() {
+        let names = ["limits", "network", "memory", "cpu", "battery", "weather"];
+        let order: Vec<_> = GIVES_WAY
+            .iter()
+            .filter_map(|step| match step {
+                Step::Hide(item) => names.iter().find(|name| **name == item.name()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(order, names.iter().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn one_can_give_way_right_before_a_section() {
+        let at = |item| GIVES_WAY.iter().position(|step| *step == Step::Hide(item));
+        assert_eq!(at(volume()).unwrap() + 1, at(media()).unwrap());
+        assert!(GIVES_WAY[at(volume()).unwrap() - 1] == Step::Icons);
     }
 
     #[test]
     fn what_this_pc_does_not_have_is_not_shown() {
         let none = Content {
-            volume: false,
-            title: None,
+            widgets: vec![(clock(), None)],
+            tracks: Vec::new(),
             ..content()
         };
         let shown = items(&places(
@@ -1196,47 +1453,52 @@ mod tests {
             &none,
         ));
         assert!(
-            !shown.iter().any(|item| matches!(
-                item,
-                Item::Battery | Item::Volume | Item::Media | Item::Weather | Item::Keyboard
-            )),
+            !shown.iter().any(|item| *item == media()
+                || ["volume", "battery", "weather", "keyboard"].contains(&item.name())),
             "{shown:?}"
         );
     }
 
     #[test]
-    fn the_tray_has_its_pins_and_a_button_for_the_rest() {
+    fn small_pictures_have_a_button_for_the_rest_after_them() {
         let settings = with(r#"{"sections":{"tray":"auto"}}"#);
-        let shown = |tray, through, width| {
+        let tray = Item::named("tray").unwrap();
+        let shown = |pins: Option<usize>, through, width| {
             let content = Content {
-                tray,
+                icons: pins.map(|pins| (tray, pins)).into_iter().collect(),
+                widgets: content()
+                    .widgets
+                    .into_iter()
+                    .chain(pins.map(|_| (tray, None)))
+                    .collect(),
                 through,
                 ..content()
             };
             places(&settings, width, &content)
         };
-        let there = |places: &Places| items(places).contains(&Item::Tray);
+        let there = |places: &Places| items(places).contains(&tray);
         let all = shown(Some(3), false, 2560.0);
-        assert!(there(&all) && all.tray.pins.len() == 3);
-        let tray = all.item(Item::Tray).unwrap();
-        let start = all.islands[tray.island].unwrap().x + tray.span.x;
-        let hit = |span: Span| all.hit(start + span.x + span.width / 2.0, false);
-        for (at, pin) in all.tray.pins.iter().enumerate() {
-            assert_eq!(hit(*pin), Some(Hit::Tray(at)));
+        assert!(there(&all) && all.icons_of(tray).unwrap().pins.len() == 3);
+        let placed = all.item(tray).unwrap();
+        let start = all.islands[placed.island].unwrap().x + placed.span.x;
+        let hit = |span: Span| all.hit(start + span.x + span.width / 2.0, None);
+        for (at, pin) in all.icons_of(tray).unwrap().pins.iter().enumerate() {
+            assert_eq!(hit(*pin), Some(Hit::Icon(tray, at)));
         }
-        let more = all.tray.more.unwrap();
-        assert_eq!(hit(more), Some(Hit::Item(Item::Tray)));
-        assert!((more.end() - tray.span.width).abs() < 0.01);
+        let more = all.icons_of(tray).unwrap().more.unwrap();
+        assert_eq!(hit(more), Some(Hit::Item(tray)));
+        assert!((more.end() - placed.span.width).abs() < 0.01);
         // Nobody can open the rest then, but the pins still say something.
         let through = shown(Some(1), true, 2560.0);
-        assert!(there(&through) && through.tray.more.is_none());
+        assert!(there(&through) && through.icons_of(tray).unwrap().more.is_none());
         assert!(!there(&shown(Some(0), true, 2560.0)) && there(&shown(Some(0), false, 2560.0)));
         assert!(!there(&shown(None, false, 2560.0)) && !there(&shown(Some(3), false, 700.0)));
         let off = places(
             &with("{}"),
             2560.0,
             &Content {
-                tray: Some(3),
+                icons: vec![(tray, 3)],
+                widgets: vec![(tray, None)],
                 ..content()
             },
         );
@@ -1251,7 +1513,7 @@ mod tests {
         };
         for show in [r#""auto""#, "true"] {
             let settings = with(&format!(r#"{{"sections":{{"power":{show}}}}}"#));
-            let shown = |content| items(&places(&settings, 2560.0, content)).contains(&Item::Power);
+            let shown = |content| items(&places(&settings, 2560.0, content)).contains(&power());
             let usual = content();
             assert!(shown(&usual) && !shown(&through), "{show}");
         }
@@ -1262,21 +1524,23 @@ mod tests {
         let both = Content {
             through: true,
             warning: true,
-            workspaces: Vec::new(),
-            ..content()
+            ..with_tabs(TabsSize {
+                notes: vec![STAYS],
+                ..TabsSize::default()
+            })
         };
         let placed = places(&with("{}"), 2560.0, &both);
         let (number, warning) = placed.warning.unwrap();
         let island = placed.islands[number].unwrap();
         assert!(warning.end() < island.width);
         assert_eq!(
-            placed.hit(island.x + warning.x + 2.0, false),
+            placed.hit(island.x + warning.x + 2.0, None),
             Some(Hit::Warning)
         );
-        let sign = placed.item(Item::Workspaces).unwrap();
+        let sign = placed.item(workspaces()).unwrap();
         assert_ne!((sign.island, sign.span.x), (number, warning.x));
         let on_the_sign = placed.islands[sign.island].unwrap().x + sign.span.x + 2.0;
-        assert_eq!(placed.hit(on_the_sign, false), Some(Hit::Workspaces));
+        assert_eq!(placed.hit(on_the_sign, None), Some(Hit::Item(workspaces())));
         assert_eq!(places(&with("{}"), 2560.0, &content()).warning, None);
     }
 
@@ -1289,21 +1553,14 @@ mod tests {
         let shown = |text: &str| items(&places(&with(text), 1920.0, &other));
         assert_eq!(
             shown("{}"),
-            [
-                Item::Workspaces,
-                Item::Clock,
-                Item::Cpu,
-                Item::Memory,
-                Item::Power,
-                Item::Gear
-            ]
+            [workspaces(), clock(), cpu(), memory(), power(), Item::Gear]
         );
         // Even one that's always there.
-        assert!(!shown(r#"{"sections":{"media":true}}"#).contains(&Item::Media));
+        assert!(!shown(r#"{"sections":{"media":true}}"#).contains(&media()));
         let all = shown(r#"{"bar":{"primaryMonitorOnly":[]}}"#);
         assert_eq!(all, items(&places(&with("{}"), 1920.0, &content())));
         let none = r#"{"bar":{"primaryMonitorOnly":["clock","cpu","memory","media","volume","network","power"]}}"#;
-        assert_eq!(shown(none), [Item::Workspaces, Item::Gear]);
+        assert_eq!(shown(none), [workspaces(), Item::Gear]);
     }
 
     #[test]
@@ -1318,7 +1575,10 @@ mod tests {
                 r#"{{"media":{{"joinClock":{on}}},"arrangement":{{"left":null,"middle":[{group}],"right":[["workspaces","network","cpu","memory","disk","battery","weather","keyboard","tray","limits","power","gear"{volume}]]}}}}"#
             );
             let settings = with(&text);
-            (settings.can_join(), places(&settings, 2560.0, &content()))
+            (
+                !settings.pairs().is_empty(),
+                places(&settings, 2560.0, &content()),
+            )
         };
         for (group, first) in [
             (r#"["clock","media"]"#, true),
@@ -1326,28 +1586,28 @@ mod tests {
         ] {
             let (can, apart) = made(group, false);
             let (_, joined) = made(group, true);
-            let [one, two] = [&apart, &joined].map(|places| places.media.clone().unwrap());
+            let [one, two] = [&apart, &joined].map(|places| the_track(places));
             assert!(can && one.joined.is_none() && two.joined == Some(first));
             // It's behind all of the island, which got a little narrower.
             let island = joined.islands[0].unwrap();
-            let media = joined.item(Item::Media).unwrap().span;
+            let music = joined.item(media()).unwrap().span;
             let flare = Settings::default().flare();
-            assert!(joined.curves[0][0] && (media.x + two.cover.x + flare).abs() < 0.01);
+            assert!(joined.curves[0][0] && (music.x + two.cover.x + flare).abs() < 0.01);
             let sides = joined.curves[0].map(|curve| if curve { flare } else { 0.0 });
             let far = two.cover.width - island.width - sides[0] - sides[1];
             // An island is whole pixels wide.
             assert!(far.abs() <= 1.0, "{far}");
             assert!(two.ends == [true; 2] && island.width < apart.islands[0].unwrap().width);
             // Each still takes its own clicks.
-            let clock = joined.item(Item::Clock).unwrap().span;
-            let at = island.x + clock.x + clock.width / 2.0;
-            assert_eq!(joined.hit(at, false), Some(Hit::Item(Item::Clock)));
+            let time = joined.item(clock()).unwrap().span;
+            let at = island.x + time.x + time.width / 2.0;
+            assert_eq!(joined.hit(at, None), Some(Hit::Item(clock())));
         }
         // Something else beside them ends it there, and something between them keeps them apart.
         let (_, three) = made(r#"["volume","clock","media"]"#, true);
-        assert_eq!(three.media.unwrap().ends[0], false);
+        assert_eq!(the_track(&three).ends[0], false);
         let (can, apart) = made(r#"["clock","volume","media"]"#, true);
-        assert!(!can && apart.media.unwrap().joined.is_none());
+        assert!(!can && the_track(&apart).joined.is_none());
         let ends = |art, free| {
             let stops = joined_stops(art, 0.05, free, 0.2);
             assert!(stops.windows(2).all(|pair| pair[0].0 <= pair[1].0));
@@ -1360,15 +1620,15 @@ mod tests {
             assert!(stops.iter().any(|stop| stop.1 > 0.9));
             [stops[0].1, stops[stops.len() - 1].1]
         };
-        assert_eq!(ends(BarArt::Left, [true; 2]), [1.0, 0.0]);
-        assert_eq!(ends(BarArt::Right, [true; 2]), [0.0, 1.0]);
-        assert_eq!(ends(BarArt::Center, [true; 2]), [0.0, 0.0]);
-        assert_eq!(ends(BarArt::Full, [true; 2]), [1.0, 1.0]);
+        assert_eq!(ends(Cover::Left, [true; 2]), [1.0, 0.0]);
+        assert_eq!(ends(Cover::Right, [true; 2]), [0.0, 1.0]);
+        assert_eq!(ends(Cover::Center, [true; 2]), [0.0, 0.0]);
+        assert_eq!(ends(Cover::Full, [true; 2]), [1.0, 1.0]);
         // Beside something else it's gone there, whichever way it fades.
-        for art in [BarArt::Left, BarArt::Right, BarArt::Center, BarArt::Full] {
+        for art in [Cover::Left, Cover::Right, Cover::Center, Cover::Full] {
             assert_eq!(ends(art, [false; 2]), [0.0, 0.0]);
         }
-        assert_eq!(ends(BarArt::Full, [false, true]), [0.0, 1.0]);
+        assert_eq!(ends(Cover::Full, [false, true]), [0.0, 1.0]);
     }
 
     #[test]
@@ -1380,8 +1640,8 @@ mod tests {
                 &content(),
             );
             (
-                places.media.clone().unwrap().cover,
-                places.item(Item::Media).unwrap().span.width,
+                the_track(&places).cover,
+                places.item(media()).unwrap().span.width,
             )
         };
         let (last, width) = cover(r#"{"middle":["clock","media"]}"#);
@@ -1393,78 +1653,67 @@ mod tests {
         assert!(into_gap(-between.x) && into_gap(between.end() - width));
     }
 
-    #[test]
-    fn the_map_and_the_sign_for_click_through_are_beside_the_workspaces() {
-        let all = Content {
-            tiling: Some(16.0 / 9.0),
-            through: true,
-            paused: true,
-            modes: vec![40.0],
+    /// With every piece there can be beside the tabs, the sign that stays among them if `stays`.
+    fn all_beside(stays: bool) -> TabsSize {
+        let mut notes = vec![SIGN, words(40.0)];
+        if stays {
+            notes.insert(0, STAYS);
+        }
+        TabsSize {
+            map: Some(16.0 / 9.0),
+            notes,
             windows: 2,
-            ..content()
-        };
+            ..three_tabs()
+        }
+    }
+
+    #[test]
+    fn what_is_beside_the_tabs_comes_after_them() {
+        let all = with_tabs(all_beside(true));
         let there = places(&Settings::default(), 2560.0, &all);
-        let beside = &there.beside;
-        let mut row = vec![beside.layout, beside.through, beside.paused];
-        row.extend(
-            beside
-                .modes
-                .iter()
-                .chain(&beside.windows)
-                .map(|span| Some(*span)),
+        let row = the_tabs(&there);
+        let mut spans = row.tabs.clone();
+        spans.extend(row.map);
+        spans.extend(row.notes.iter().map(|note| note.unwrap()));
+        spans.extend(&row.windows);
+        assert_eq!(spans.len(), 3 + 1 + 3 + 2);
+        assert!(
+            spans.windows(2).all(|pair| pair[0].end() < pair[1].x),
+            "{row:?}"
         );
-        let mut end = there.workspaces.last().unwrap().end();
-        for span in row {
-            let span = span.unwrap();
-            assert!(span.x > end, "{beside:?}");
-            end = span.end();
-        }
-        let placed = there.item(Item::Workspaces).unwrap();
-        assert_eq!(placed.span.width, end);
-        let on = |span: Option<Span>| {
+        let placed = there.item(workspaces()).unwrap();
+        assert_eq!(placed.span.width, spans.last().unwrap().end());
+        let on = |span: Span| {
             let island = there.islands[placed.island].unwrap();
-            let span = span.unwrap();
-            there.hit(island.x + placed.span.x + span.x + span.width / 2.0, false)
+            there.hit(island.x + placed.span.x + span.x + span.width / 2.0, None)
         };
-        assert_eq!(on(beside.layout), Some(Hit::Layout));
-        assert_eq!(on(beside.through), Some(Hit::Workspaces));
-        // Each only while it's wanted, and the map gives way before the workspaces lose icons.
-        let off = with(r#"{"workspaces":{"showLayout":false}}"#);
-        assert_eq!(places(&off, 2560.0, &all).beside.layout, None);
-        assert_eq!(places(&off, 2560.0, &content()).beside.through, None);
-        let narrow = places(&Settings::default(), 500.0, &all).beside;
-        assert!(narrow.layout.is_none() && narrow.through.is_some());
-    }
-
-    /// With every piece there can be beside the workspaces, but the sign.
-    fn all_beside() -> Content {
-        Content {
-            tiling: Some(16.0 / 9.0),
-            paused: true,
-            modes: vec![40.0],
-            windows: 2,
-            ..content()
-        }
+        assert_eq!(on(row.map.unwrap()), Some(Hit::Map(workspaces())));
+        // A sign isn't clicked, but words are.
+        assert_eq!(on(row.notes[0].unwrap()), Some(Hit::Item(workspaces())));
+        assert_eq!(on(row.notes[1].unwrap()), Some(Hit::Item(workspaces())));
+        assert_eq!(on(row.notes[2].unwrap()), Some(Hit::Note(workspaces(), 2)));
+        assert_eq!(on(row.windows[1]), Some(Hit::Window(workspaces(), 1)));
+        // The map gives way before the row loses icons.
+        let narrow = the_tabs(&places(&Settings::default(), 500.0, &all));
+        assert!(narrow.map.is_none() && narrow.notes[0].is_some());
     }
 
     #[test]
-    fn the_sign_for_click_through_goes_only_with_hidden_workspaces() {
+    fn a_note_that_stays_goes_only_with_the_hidden_section() {
+        let item = workspaces();
         let alone = |places: &Places| {
-            let placed = places.item(Item::Workspaces).unwrap();
-            let sign = Beside {
-                through: Some(Span {
-                    x: 0.0,
-                    width: placed.span.width,
-                }),
-                ..Beside::default()
+            let placed = places.item(item).unwrap();
+            let row = the_tabs(places);
+            let first = Span {
+                x: 0.0,
+                width: placed.span.width,
             };
-            placed.span.width > 0.0 && places.workspaces.is_empty() && places.beside == sign
+            let there: Vec<_> = row.notes.iter().flatten().collect();
+            let nothing = row.tabs.is_empty() && row.map.is_none() && row.windows.is_empty();
+            placed.span.width > 0.0 && nothing && there == [&first]
         };
-        let on = Content {
-            through: true,
-            ..all_beside()
-        };
-        let off = all_beside();
+        let on = with_tabs(all_beside(true));
+        let off = with_tabs(all_beside(false));
         // Hidden, it goes too, on each monitor that hasn't got them.
         let hidden = with(r#"{"sections":{"workspaces":false}}"#);
         let main_only = with(r#"{"bar":{"primaryMonitorOnly":["workspaces"]}}"#);
@@ -1474,68 +1723,51 @@ mod tests {
         };
         for (settings, content) in [(&hidden, &on), (&main_only, &other)] {
             let places = places(settings, 2560.0, content);
-            assert!(places.item(Item::Workspaces).is_none());
-            assert_eq!(places.beside, Beside::default());
+            assert!(places.item(item).is_none() && places.tabs_of(item).is_none());
         }
-        // Without GlazeWM it's alone, where the workspaces would be.
-        let gone = |content: &Content| Content {
-            workspaces: Vec::new(),
-            ..content.clone()
-        };
+        // With nothing else to show it's alone, where the row would be.
         let settings = Settings::default();
-        assert!(alone(&places(&settings, 2560.0, &gone(&on))));
-        let without = places(&settings, 2560.0, &gone(&off));
-        assert!(without.item(Item::Workspaces).is_none());
-        // The same without room, for those that may go then.
-        let auto = with(r#"{"sections":{"workspaces":"auto"}}"#);
-        assert!(!alone(&places(&auto, 2560.0, &on)));
-        assert!(alone(&places(&auto, 200.0, &on)));
-        assert!(places(&auto, 200.0, &off).item(Item::Workspaces).is_none());
-        assert!(!places(&settings, 200.0, &off).workspaces.is_empty());
+        let sign = with_tabs(TabsSize {
+            notes: vec![STAYS],
+            ..TabsSize::default()
+        });
+        assert!(alone(&places(&settings, 2560.0, &sign)));
+        let without = places(&settings, 2560.0, &with_tabs(TabsSize::default()));
+        assert!(without.item(item).is_none());
+        // The same without room.
+        assert!(!alone(&places(&settings, 2560.0, &on)));
+        assert!(alone(&places(&settings, 200.0, &on)));
+        assert!(places(&settings, 200.0, &off).item(item).is_none());
     }
 
     #[test]
-    fn without_numbers_and_names_the_rest_of_the_workspaces_stays() {
-        let text = r#"{"workspaces":{"showNames":false}}"#;
-        let there = places(&with(text), 2560.0, &all_beside());
-        let usual = places(&Settings::default(), 2560.0, &all_beside());
-        let beside = &there.beside;
-        assert!(there.workspaces.is_empty());
-        assert_eq!(beside.layout.unwrap().x, 0.0);
-        assert_eq!(beside.windows.len(), usual.beside.windows.len());
-        let placed = there.item(Item::Workspaces).unwrap();
-        // The wheel still switches on them.
-        let island = there.islands[placed.island].unwrap();
-        let paused = beside.paused.unwrap();
-        let x = island.x + placed.span.x + paused.x + 1.0;
-        assert!(there.hit(x, false).unwrap().is_workspaces());
-
-        // With nothing left it takes no room, but clicks that go through are still said.
-        let none = with(
-            r#"{"workspaces":{"showNames":false,"showLayout":false,"showIcons":false,"showPaused":false}}"#,
+    fn without_tabs_what_is_beside_them_stays() {
+        let item = workspaces();
+        let settings = Settings::default();
+        let there = places(
+            &settings,
+            2560.0,
+            &with_tabs(TabsSize {
+                tabs: Vec::new(),
+                ..all_beside(false)
+            }),
         );
-        let quiet = Content {
-            modes: Vec::new(),
-            ..all_beside()
-        };
-        let there = places(&none, 2560.0, &quiet);
-        assert!(there.item(Item::Workspaces).is_none());
+        let row = the_tabs(&there);
+        assert!(row.tabs.is_empty() && row.windows.len() == 2);
+        assert_eq!(row.map.unwrap().x, 0.0);
+        // With nothing left it takes no room.
+        let quiet = with_tabs(TabsSize::default());
+        let there = places(&settings, 2560.0, &quiet);
+        assert!(there.item(item).is_none());
         let hidden = with(r#"{"sections":{"workspaces":false}}"#);
         assert_eq!(there.islands, places(&hidden, 2560.0, &quiet).islands);
-        let through = Content {
-            through: true,
-            ..quiet
-        };
-        assert!(places(&none, 2560.0, &through).beside.through.is_some());
         // Only the map is on, and it gave way.
-        let map =
-            with(r#"{"workspaces":{"showNames":false,"showIcons":false,"showPaused":false}}"#);
-        let quiet = Content {
-            through: false,
-            ..through
-        };
-        assert!(places(&map, 2560.0, &quiet).beside.layout.is_some());
-        assert!(places(&map, 200.0, &quiet).item(Item::Workspaces).is_none());
+        let map = with_tabs(TabsSize {
+            map: Some(16.0 / 9.0),
+            ..TabsSize::default()
+        });
+        assert!(the_tabs(&places(&settings, 2560.0, &map)).map.is_some());
+        assert!(places(&settings, 200.0, &map).item(item).is_none());
     }
 
     #[test]
@@ -1546,12 +1778,13 @@ mod tests {
             &settings,
             1000.0,
             &Content {
-                clock: 50.0,
+                widgets: vec![(clock(), None)],
+                lines: vec![(clock(), LINE)],
                 ..Content::default()
             },
         );
-        assert_eq!((places.islands[0], &places.media), (None, &None));
-        assert_eq!(items(&places), [Item::Clock, Item::Gear]);
+        assert_eq!((places.islands[0], places.tracks.len()), (None, 0));
+        assert_eq!(items(&places), [clock(), Item::Gear]);
         let island = places.islands[1].unwrap();
         let end = places.islands[2].unwrap().end();
         assert!(((island.x + end) / 2.0 - 500.0).abs() <= 1.0);
@@ -1616,7 +1849,7 @@ mod tests {
         let [a, b, c] = three(&gaps);
         assert_eq!((a.x, b.x - a.end(), c.end()), (0.0, 9.0, 2560.0));
         assert_eq!([gaps.curves[1][0], gaps.curves[5][1]], [false; 2]);
-        assert_eq!(gaps.hit(a.x + 1.0, false), Some(Hit::Workspaces));
+        assert_eq!(gaps.hit(a.x + 1.0, None), Some(Hit::Item(workspaces())));
         assert_eq!(gaps.island_at(b.x + 1.0), Some(3));
     }
 
@@ -1632,18 +1865,18 @@ mod tests {
             let text = format!(
                 r#"{{"bar":{{"pinToCenter":"clock"}},"arrangement":{{"left":{left},{several}}}}}"#
             );
-            assert!((center(&text, Item::Clock) - 1280.0).abs() <= 1.0, "{text}");
+            assert!((center(&text, clock()) - 1280.0).abs() <= 1.0, "{text}");
         }
         // Not one of another part, or with none in the center.
         let bar = r#""bar":{"pinToCenter":"clock"}"#;
         let text = format!(r#"{{{bar},"arrangement":{TWO_AND_TWO}}}"#);
         assert_eq!(with(&text).pinned(), None);
-        assert!(center(&text, Item::Clock) < 700.0);
+        assert!(center(&text, clock()) < 700.0);
     }
 
     #[test]
     fn as_many_groups_as_there_can_be_fit_too() {
-        let single: Vec<_> = Item::ALL.iter().map(|item| vec![*item]).collect();
+        let single: Vec<_> = Item::all().iter().map(|item| vec![*item]).collect();
         let part = |groups: &[Vec<Item>]| serde_json::to_value(groups).unwrap();
         for bar in [
             "",
@@ -1678,7 +1911,7 @@ mod tests {
                     assert!(islands.len() <= before);
                     before = islands.len();
                     let shown = items(&places);
-                    assert!(shown.contains(&Item::Clock) && shown.contains(&Item::Workspaces));
+                    assert!(shown.contains(&clock()) && shown.contains(&workspaces()));
                 }
             }
         }
@@ -1732,8 +1965,7 @@ mod tests {
         assert_eq!(right.curves[2], [true, false]);
         // Whichever is the first one there.
         let without = Content {
-            workspaces: Vec::new(),
-            ..content()
+            ..with_tabs(TabsSize::default())
         };
         let left = at(AT_THE_LEFT, 0.0, &without);
         assert_eq!((left.islands[0], left.curves[1]), (None, [false, true]));
@@ -1750,38 +1982,43 @@ mod tests {
             island.x + placed.span.x + placed.span.width / 2.0
         };
         for (bar, arrangement, item) in [
-            (r#"{"pinToCenter":"clock"}"#, "{}", Item::Clock),
-            (r#"{"pinToCenter":"media"}"#, "{}", Item::Media),
-            (r#"{"pinToCenter":"cpu"}"#, "{}", Item::Cpu),
-            (r#"{"pinToCenter":"clock"}"#, ONE_EACH, Item::Clock),
+            (r#"{"pinToCenter":"clock"}"#, "{}", clock()),
+            (r#"{"pinToCenter":"media"}"#, "{}", media()),
+            (r#"{"pinToCenter":"cpu"}"#, "{}", cpu()),
+            (r#"{"pinToCenter":"clock"}"#, ONE_EACH, clock()),
         ] {
             let middle = center(bar, arrangement, item, 2560.0);
             assert!((middle - 1280.0).abs() <= 1.0, "{bar}");
         }
         // Not when it's at a side.
         let bar = r#"{"pinToCenter":"clock"}"#;
-        assert!(center(bar, AT_THE_LEFT, Item::Clock, 2560.0) < 1000.0);
-        let plain = center("{}", ONE_EACH, Item::Cpu, 2560.0);
+        assert!(center(bar, AT_THE_LEFT, clock(), 2560.0) < 1000.0);
+        let plain = center("{}", ONE_EACH, cpu(), 2560.0);
         let bar = r#"{"pinToCenter":"cpu"}"#;
-        assert_eq!(center(bar, ONE_EACH, Item::Cpu, 2560.0), plain);
+        assert_eq!(center(bar, ONE_EACH, cpu(), 2560.0), plain);
     }
 
     /// Whichever of them it's set for, also with the music gone, and each by itself again once they're apart.
     #[test]
     fn what_is_joined_is_in_the_center_as_one() {
         let silent = Content {
-            title: None,
+            widgets: content()
+                .widgets
+                .into_iter()
+                .filter(|one| one.0 != media())
+                .collect(),
+            tracks: Vec::new(),
             ..content()
         };
         for order in [r#""clock","media""#, r#""media","clock""#] {
-            for pinned in [Item::Clock, Item::Media] {
+            for pinned in [clock(), media()] {
                 let off = |joined: bool, content: &Content| {
                     let text = format!(
                         r#"{{"bar":{{"pinToCenter":{}}},"media":{{"joinClock":{joined}}},"arrangement":{{"left":null,"middle":[["workspaces",{order},"volume"],["network"]],"right":null}}}}"#,
                         serde_json::json!(pinned)
                     );
                     let places = places(&with(&text), 2560.0, content);
-                    let spans = [Item::Clock, Item::Media].map(|item| {
+                    let spans = [clock(), media()].map(|item| {
                         let placed = places.item(item)?;
                         let island = places.islands[placed.island]?;
                         Some((island.x + placed.span.x, island.x + placed.span.end()))
@@ -1830,7 +2067,7 @@ mod tests {
         // A cover fills the curve beside it too.
         let cover = |settings: &Settings| {
             let places = places(settings, 2560.0, &content());
-            places.media.unwrap().cover.width
+            the_track(&places).cover.width
         };
         assert_eq!(cover(&settings), cover(&Settings::default()) + 20.0);
     }
@@ -1854,7 +2091,7 @@ mod tests {
                 &Settings::default(),
                 2560.0,
                 &Content {
-                    title: Some(title),
+                    tracks: track(title),
                     ..content()
                 },
             )
@@ -1875,7 +2112,7 @@ mod tests {
 
     #[test]
     fn covers_fade_towards_the_right_sides() {
-        for art in BarArt::ALL {
+        for art in Cover::ALL {
             let stops = cover_stops(*art, 0.1);
             assert!(
                 stops.windows(2).all(|pair| pair[0].0 <= pair[1].0),
@@ -1891,15 +2128,15 @@ mod tests {
             let stops = cover_stops(art, 0.1);
             (stops[0].1, stops[stops.len() - 1].1)
         };
-        assert_eq!(ends(BarArt::Left), (1.0, 0.0));
-        assert_eq!(ends(BarArt::Right), (0.0, 1.0));
-        assert_eq!(ends(BarArt::Center), (0.0, 0.0));
+        assert_eq!(ends(Cover::Left), (1.0, 0.0));
+        assert_eq!(ends(Cover::Right), (0.0, 1.0));
+        assert_eq!(ends(Cover::Center), (0.0, 0.0));
     }
 
     #[test]
     fn finds_what_is_under_the_pointer() {
         let places = places(&Settings::default(), 2560.0, &content());
-        let media = places.media.clone().unwrap();
+        let parts = the_track(&places);
         let centre = |item: Item, span: Span| {
             let placed = places.item(item).unwrap();
             places.islands[placed.island].unwrap().x + placed.span.x + span.x + span.width / 2.0
@@ -1915,82 +2152,82 @@ mod tests {
         };
         for i in 0..3 {
             assert_eq!(
-                places.hit(centre(Item::Workspaces, places.workspaces[i]), false),
-                Some(Hit::Workspace(i))
+                places.hit(centre(workspaces(), the_tabs(&places).tabs[i]), None),
+                Some(Hit::Tab(workspaces(), i))
             );
         }
         let first = places.islands[0].unwrap();
-        assert_eq!(places.hit(first.x + 1.0, false), Some(Hit::Workspaces));
-        assert_eq!(places.hit(first.end() + 2.0, false), None);
-        for item in [
-            Item::Clock,
-            Item::Volume,
-            Item::Network,
-            Item::Cpu,
-            Item::Memory,
-        ] {
-            assert_eq!(places.hit(whole(item), false), Some(Hit::Item(item)));
+        assert_eq!(
+            places.hit(first.x + 1.0, None),
+            Some(Hit::Item(workspaces()))
+        );
+        assert_eq!(places.hit(first.end() + 2.0, None), None);
+        for item in [clock(), volume(), network(), cpu(), memory()] {
+            assert_eq!(places.hit(whole(item), None), Some(Hit::Item(item)));
         }
         assert_eq!(
-            places.hit(centre(Item::Media, media.rest.equalizer.unwrap()), false),
-            Some(Hit::PlayPause)
+            places.hit(centre(media(), parts.rest.equalizer.unwrap()), None),
+            Some(Hit::Control(media(), Control::Play))
         );
         assert_eq!(
             places.hit(
-                centre(Item::Media, media.hovered.controls[0].unwrap()),
-                true
+                centre(media(), parts.hovered.controls[0].unwrap()),
+                Some(media())
             ),
-            Some(Hit::Previous)
+            Some(Hit::Control(media(), Control::Previous))
         );
         assert_eq!(
             places.hit(
-                centre(Item::Media, media.hovered.controls[2].unwrap()),
-                true
+                centre(media(), parts.hovered.controls[2].unwrap()),
+                Some(media())
             ),
-            Some(Hit::Next)
+            Some(Hit::Control(media(), Control::Next))
         );
         assert_eq!(
-            places.hit(
-                centre(Item::Media, media.hovered.controls[0].unwrap()),
-                false
-            ),
-            Some(Hit::Title)
+            places.hit(centre(media(), parts.hovered.controls[0].unwrap()), None),
+            Some(Hit::Item(media()))
         );
         assert_eq!(
-            places.hit(places.islands[2].unwrap().end() - 1.0, false),
+            places.hit(places.islands[2].unwrap().end() - 1.0, None),
             Some(Hit::Item(Item::Gear))
         );
-        assert_eq!(places.hit(-5.0, false), None);
+        assert_eq!(places.hit(-5.0, None), None);
     }
 
     #[test]
     fn things_get_shorter_before_sections_go() {
         let many = Content {
-            workspaces: vec![(8.0, true); 5],
-            windows: 9,
-            title: Some(400.0),
-            ..content()
+            tracks: track(400.0),
+            ..with_tabs(TabsSize {
+                style: tabs::Style::Keys,
+                tabs: vec![(8.0, true); 5],
+                windows: 9,
+                ..TabsSize::default()
+            })
         };
         // The power button goes before the title gets short, as in neosoft.
-        let text = r#"{"workspaces":{"style":"keys"},"sections":{"power":false}}"#;
+        let text = r#"{"sections":{"power":false}}"#;
         let settings = with(text);
         let wide = places(&settings, 2560.0, &many);
-        assert!(wide.clock.date && wide.beside.windows.len() == 9 && wide.beside.more.is_none());
+        assert!(
+            the_line(&wide).long
+                && the_tabs(&wide).windows.len() == 9
+                && the_tabs(&wide).more.is_none()
+        );
         // How much is left of each at every width, which only ever gets less.
         let mut before = [f32::MAX; 5];
         let mut order = Vec::new();
         for width in (500..2000).rev().step_by(10) {
             let places = places(&settings, width as f32, &many);
             let title = places
-                .media
-                .as_ref()
+                .track(media())
                 .map_or(0.0, |media| media.rest.title.width);
             let now = [
-                f32::from(u8::from(places.clock.date)),
-                places.workspaces[0].width,
+                f32::from(u8::from(the_line(&places).long)),
+                the_tabs(&places).tabs[0].width,
                 title,
                 places.items.len() as f32,
-                places.beside.windows.len() as f32,
+                the_tabs(&places).windows.len() as f32,
             ];
             for (index, (now, before)) in now.iter().zip(before).enumerate() {
                 assert!(*now <= before, "{index} came back at {width}");
@@ -2005,15 +2242,20 @@ mod tests {
     }
 
     #[test]
-    fn the_date_goes_when_it_was_told_to() {
-        let date = |date: &str, width: f32| {
-            let text = format!(r#"{{"clock":{{"fullDate":{date}}}}}"#);
-            let places = places(&with(&text), width, &content());
-            (places.clock.date, places.items.len())
+    fn a_line_gets_shorter_when_it_was_told_to() {
+        let long = |keeps, width: f32| {
+            let places = places(
+                &Settings::default(),
+                width,
+                &with_line(LineSize { keeps, ..LINE }),
+            );
+            (the_line(&places).long, places.items.len())
         };
-        let ways = |width| ["true", "false", r#""auto""#, r#""preferred""#].map(|d| date(d, width));
+        let ways = |width| {
+            [Keeps::Always, Keeps::Never, Keeps::Auto, Keeps::Preferred].map(|one| long(one, width))
+        };
         assert_eq!(
-            ways(2560.0).map(|(date, _)| date),
+            ways(2560.0).map(|(long, _)| long),
             [true, false, true, true]
         );
         // At a width where not everything fits, the preferred one stays instead of a section.
@@ -2026,132 +2268,138 @@ mod tests {
             .find(|[_, _, auto, preferred]| auto.1 > preferred.1)
             .unwrap();
         assert!(!auto.0 && preferred.0 && always == preferred);
-        let narrow = ways(280.0).map(|(date, _)| date);
+        let narrow = ways(280.0).map(|(long, _)| long);
         assert_eq!(narrow, [true, false, false, false]);
     }
 
     #[test]
-    fn narrow_buttons_can_be_forced_and_come_with_click_through() {
-        let width = |thin: &str, through: bool, width: f32| {
-            let settings = with(&format!(
-                r#"{{"workspaces":{{"style":"solid","thinButtons":{thin}}}}}"#
-            ));
-            let content = Content {
-                through,
-                ..content()
-            };
-            places(&settings, width, &content).workspaces[0].width
+    fn tabs_can_be_narrow_always_or_never() {
+        let width = |thin: Option<bool>, width: f32| {
+            let content = with_tabs(TabsSize {
+                style: tabs::Style::Solid,
+                thin,
+                ..three_tabs()
+            });
+            the_tabs(&places(&Settings::default(), width, &content)).tabs[0].width
         };
-        let (wide, narrow) = (width("false", false, 2560.0), width("true", false, 2560.0));
+        let (wide, narrow) = (width(Some(false), 2560.0), width(Some(true), 2560.0));
         assert!(narrow < wide);
-        assert_eq!(width(r#""auto""#, false, 2560.0), wide);
-        assert_eq!(width(r#""auto""#, false, 700.0), narrow);
-        assert_eq!(width("false", false, 700.0), wide);
-        assert_eq!(width("false", true, 2560.0), narrow);
+        assert_eq!(width(None, 2560.0), wide);
+        assert_eq!(width(None, 700.0), narrow);
+        assert_eq!(width(Some(false), 700.0), wide);
     }
 
     #[test]
-    fn what_is_beside_the_workspaces_can_be_clicked() {
+    fn two_rows_of_tabs_give_way_one_by_one() {
+        // Any other widget can have one too.
+        let row = TabsSize {
+            tabs: vec![(8.0, true); 8],
+            ..TabsSize::default()
+        };
         let content = Content {
-            paused: true,
-            modes: vec![40.0, 30.0],
-            windows: 3,
+            tabs: vec![(workspaces(), row.clone()), (cpu(), row)],
             ..content()
         };
-        let there = places(&Settings::default(), 2560.0, &content);
-        let island = there.islands[0].unwrap();
-        let start = island.x + there.item(Item::Workspaces).unwrap().span.x;
-        let hit = |span: Span| there.hit(start + span.x + span.width / 2.0, false);
-        let beside = &there.beside;
-        assert_eq!(hit(beside.paused.unwrap()), Some(Hit::Workspaces));
-        assert_eq!(hit(beside.modes[1]), Some(Hit::Mode(1)));
-        assert_eq!(hit(beside.windows[2]), Some(Hit::Window(2)));
-        // One after the other, all of them on the island.
-        let mut all = there.workspaces.clone();
-        all.extend(beside.paused);
-        all.extend(&beside.modes);
-        all.extend(&beside.windows);
-        assert!(all.windows(2).all(|pair| pair[0].end() < pair[1].x));
-        assert!(start + all.last().unwrap().end() < island.end());
-
-        let off = with(r#"{"workspaces":{"showIcons":false,"showPaused":false}}"#);
-        let quiet = places(&off, 2560.0, &content).beside;
-        assert_eq!((quiet.paused, quiet.windows.len()), (None, 0));
-        assert_eq!(quiet.modes.len(), 2);
+        let counts = |width: f32| {
+            let there = places(&Settings::default(), width, &content);
+            [workspaces(), cpu()].map(|item| there.tabs_of(item).map_or(0, |row| row.tabs.len()))
+        };
+        assert_eq!(counts(2560.0), [8, 8]);
+        assert!(
+            (400..2560)
+                .rev()
+                .step_by(20)
+                .any(|width| counts(width as f32) == [8, 0])
+        );
     }
 
     #[test]
-    fn dots_set_the_clock_apart() {
-        for (dot, count) in [("none", 0), ("before", 1), ("after", 1), ("both", 2)] {
-            let settings = with(&format!(r#"{{"clock":{{"dot":"{dot}"}}}}"#));
-            let places = places(&settings, 2560.0, &content());
-            let clock = &places.clock;
-            assert_eq!(clock.dots.len(), count);
-            assert_eq!(clock.text.width, 180.0);
-            assert!(
-                clock
-                    .dots
-                    .iter()
-                    .all(|d| d.end() < clock.text.x || d.x > clock.text.end())
+    fn dots_set_a_line_apart() {
+        for (dots, count) in [
+            ([false; 2], 0),
+            ([true, false], 1),
+            ([false, true], 1),
+            ([true; 2], 2),
+        ] {
+            let places = places(
+                &Settings::default(),
+                2560.0,
+                &with_line(LineSize { dots, ..LINE }),
             );
-            let section = places.item(Item::Clock).unwrap().span;
-            assert!(clock.dots.iter().all(|dot| dot.end() <= section.width));
+            let line = the_line(&places);
+            assert_eq!(line.dots.len(), count);
+            assert_eq!(line.text.width, 180.0);
+            assert!(
+                line.dots
+                    .iter()
+                    .all(|d| d.end() < line.text.x || d.x > line.text.end())
+            );
+            let section = places.item(clock()).unwrap().span;
+            assert!(line.dots.iter().all(|dot| dot.end() <= section.width));
         }
     }
 
     #[test]
     fn media_controls_are_where_their_style_has_them() {
-        for style in MediaStyle::ALL {
+        for style in Style::ALL {
             for equalizer in [true, false] {
-                let mut settings = Settings::default();
-                (settings.media.style, settings.media.equalizer) = (*style, equalizer);
-                let there = places(&settings, 2560.0, &content());
-                let section = there.item(Item::Media).unwrap().span;
-                let media = there.media.clone().unwrap();
-                for parts in [&media.rest, &media.hovered] {
+                let settings = Settings::default();
+                let mut content = content();
+                let size = &mut content.tracks[0].1;
+                (size.style, size.bars) = (*style, equalizer);
+                let there = places(&settings, 2560.0, &content);
+                let section = there.item(media()).unwrap().span;
+                let parts = the_track(&there);
+                for one in [&parts.rest, &parts.hovered] {
                     // Nothing overlaps, and the end is the same either way.
-                    let mut all: Vec<_> = parts.controls.into_iter().flatten().collect();
-                    all.extend(parts.equalizer);
-                    all.extend(parts.icon);
-                    all.push(parts.title);
+                    let mut all: Vec<_> = one.controls.into_iter().flatten().collect();
+                    all.extend(one.equalizer);
+                    all.extend(one.icon);
+                    all.push(one.title);
                     all.sort_by(|a, b| a.x.total_cmp(&b.x));
                     let apart = |pair: &[Span]| pair[0].end() <= pair[1].x + 0.01;
                     assert!(all.windows(2).all(apart), "{style:?}: {all:?}");
-                    assert!(all[0].x >= 0.0 && parts.title.end() <= section.width + 0.01);
+                    assert!(all[0].x >= 0.0 && one.title.end() <= section.width + 0.01);
                     // There's always room for how far it is.
-                    assert!(parts.title.width >= 70.0);
+                    assert!(one.title.width >= 70.0);
                 }
-                assert_eq!(media.rest.title.end(), media.hovered.title.end());
-                let most = if *style == MediaStyle::Off { 0 } else { 3 };
-                assert_eq!(media.hovered.controls.iter().flatten().count(), most);
-                let resting = media.rest.controls.iter().flatten().count();
-                let shell = media.shell.map(|shell| shell.width);
+                assert_eq!(parts.rest.title.end(), parts.hovered.title.end());
+                let most = if *style == Style::Off { 0 } else { 3 };
+                assert_eq!(parts.hovered.controls.iter().flatten().count(), most);
+                let resting = parts.rest.controls.iter().flatten().count();
+                let shell = parts.shell.map(|shell| shell.width);
                 match style {
-                    MediaStyle::Pill => assert!(resting == 3 && shell.unwrap() < section.width),
-                    MediaStyle::Capsule => assert!(resting == 3 && shell == Some(section.width)),
-                    MediaStyle::Tucked => assert!(resting == 1 && shell.is_none()),
-                    MediaStyle::Modern => assert!(resting == 0 && shell.is_none()),
-                    MediaStyle::Off => {
-                        assert!(resting == 0 && shell.is_none() && media.rest == media.hovered);
+                    Style::Pill => assert!(resting == 3 && shell.unwrap() < section.width),
+                    Style::Capsule => assert!(resting == 3 && shell == Some(section.width)),
+                    Style::Tucked => assert!(resting == 1 && shell.is_none()),
+                    Style::Modern => assert!(resting == 0 && shell.is_none()),
+                    Style::Off => {
+                        assert!(resting == 0 && shell.is_none() && parts.rest == parts.hovered);
                         let start = there.islands[1].unwrap().x + section.x;
-                        let at = |x: f32| there.hit(start + x, true);
-                        assert_eq!(at(2.0), Some(Hit::Title));
-                        assert_eq!(at(media.rest.title.x + 5.0), Some(Hit::Title));
+                        let at = |x: f32| there.hit(start + x, Some(media()));
+                        assert_eq!(at(2.0), Some(Hit::Item(media())));
+                        assert_eq!(at(parts.rest.title.x + 5.0), Some(Hit::Item(media())));
                     }
                 }
                 // What's under the pointer at rest is still there once it has been noticed.
                 let x = there.islands[1].unwrap().x + section.x;
-                if let Some(play) = media.rest.controls[1] {
+                if let Some(play) = parts.rest.controls[1] {
                     let at = x + play.x + play.width / 2.0;
-                    assert_eq!(there.hit(at, false), Some(Hit::PlayPause));
-                    assert_eq!(there.hit(at, true), Some(Hit::PlayPause));
+                    assert_eq!(
+                        there.hit(at, None),
+                        Some(Hit::Control(media(), Control::Play))
+                    );
+                    assert_eq!(
+                        there.hit(at, Some(media())),
+                        Some(Hit::Control(media(), Control::Play))
+                    );
                 }
                 // Clicks go through, so there's nothing to skip with.
                 let through = Content {
                     through: true,
-                    ..content()
+                    ..content
                 };
-                let quiet = places(&settings, 2560.0, &through).media.unwrap().rest;
+                let quiet = the_track(&places(&settings, 2560.0, &through)).rest;
                 assert!(quiet.controls[0].is_none() && quiet.controls[2].is_none());
             }
         }

@@ -2,7 +2,12 @@
 //! hardware device would bring the graphics driver's memory with it.
 
 use crate::outline::Shape;
-use quartz_core::{color::Rgb, field::is_from_right, weather::Sky};
+use quartz_core::{
+    color::Rgb,
+    field::is_from_right,
+    widget::Sky,
+    widget::{Drawn, Stroke},
+};
 use std::{cell::RefCell, rc::Rc};
 use windows::{
     Foundation::Size,
@@ -141,6 +146,8 @@ pub enum Icon {
     Muted,
     /// With this many waves, up to 2.
     Volume(u8),
+    /// A widget's own.
+    Drawn(Drawn),
     Microphone,
     MicrophoneOff,
     Camera,
@@ -149,7 +156,6 @@ pub enum Icon {
     Headphones,
     Screen,
     Plug,
-    Workspaces,
     Clock,
     Music,
     Drop,
@@ -182,8 +188,6 @@ pub enum Icon {
     /// Where commands are typed.
     Prompt,
     Gauge,
-    /// Icons in a tray.
-    Tray,
     /// Up, or else down.
     Chevron(bool),
     Home,
@@ -200,16 +204,6 @@ pub enum Icon {
     Skip,
     /// By day or by night.
     Weather(Sky, bool),
-}
-
-/// A part of an icon, on a grid of 24.
-#[derive(Clone, Copy)]
-enum Stroke {
-    Line(&'static [(f32, f32)]),
-    /// Left, top, right, bottom, and how round its corners are.
-    Box(f32, f32, f32, f32, f32),
-    /// Middle, radius, and the angles it goes between, in degrees clockwise from the right.
-    Arc(f32, f32, f32, f32, f32),
 }
 
 impl Icon {
@@ -417,17 +411,6 @@ impl Icon {
                 Arc(12.0, 12.0, 4.5, -42.0, 42.0),
                 Arc(12.0, 12.0, 9.5, -42.0, 42.0),
             ],
-            Icon::Workspaces => &[
-                Line(&[
-                    (12.0, 3.0),
-                    (21.0, 8.0),
-                    (12.0, 13.0),
-                    (3.0, 8.0),
-                    (12.0, 3.0),
-                ]),
-                Line(&[(3.0, 12.5), (12.0, 17.5), (21.0, 12.5)]),
-                Line(&[(3.0, 17.0), (12.0, 22.0), (21.0, 17.0)]),
-            ],
             Icon::Clock => &[
                 Arc(12.0, 12.0, 9.5, 0.0, 360.0),
                 Line(&[(12.0, 6.5), (12.0, 12.0), (15.5, 14.0)]),
@@ -503,6 +486,7 @@ impl Icon {
                 Arc(12.0, 12.0, 8.5, -135.0, 180.0),
                 Line(&[(6.0, 1.5), (6.0, 6.0), (10.5, 6.0)]),
             ],
+            Icon::Drawn(drawn) => drawn.0,
             Icon::Power => &[
                 Arc(12.0, 13.0, 8.5, -52.0, 232.0),
                 Line(&[(12.0, 2.5), (12.0, 11.5)]),
@@ -568,26 +552,6 @@ impl Icon {
             Icon::Gauge => &[
                 Arc(12.0, 13.5, 9.0, 150.0, 390.0),
                 Line(&[(12.0, 13.5), (16.0, 8.5)]),
-            ],
-            // One to put letters in.
-            Icon::Tray => &[
-                Line(&[
-                    (3.5, 13.0),
-                    (6.5, 5.5),
-                    (17.5, 5.5),
-                    (20.5, 13.0),
-                    (20.5, 18.5),
-                    (3.5, 18.5),
-                    (3.5, 13.0),
-                ]),
-                Line(&[
-                    (3.5, 13.0),
-                    (8.5, 13.0),
-                    (10.0, 15.5),
-                    (14.0, 15.5),
-                    (15.5, 13.0),
-                    (20.5, 13.0),
-                ]),
             ],
             Icon::Home => &[
                 Line(&[(3.0, 11.5), (12.0, 3.5), (21.0, 11.5)]),
@@ -995,8 +959,23 @@ impl Painter {
         height: u32,
         bgra: &[u8],
     ) -> Result<CompositionDrawingSurface> {
+        self.surface(width as f32, height as f32, |canvas| {
+            canvas.bitmap(width, height, bgra, None)
+        })
+    }
+}
+
+impl Canvas<'_> {
+    /// Premultiplied BGRA pixels, as they are from the top left, or smoothed over a surface of this size.
+    pub fn bitmap(
+        &self,
+        width: u32,
+        height: u32,
+        bgra: &[u8],
+        over: Option<(f32, f32)>,
+    ) -> Result<()> {
         assert_eq!(bgra.len(), width as usize * height as usize * 4);
-        self.surface(width as f32, height as f32, |canvas| unsafe {
+        unsafe {
             let properties = D2D1_BITMAP_PROPERTIES1 {
                 pixelFormat: D2D1_PIXEL_FORMAT {
                     format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -1007,22 +986,34 @@ impl Painter {
                 ..Default::default()
             };
             let size = D2D_SIZE_U { width, height };
-            let bitmap = canvas.context.CreateBitmap(
+            let bitmap = self.context.CreateBitmap(
                 size,
                 Some(bgra.as_ptr().cast()),
                 width * 4,
                 &properties,
             )?;
-            canvas.context.DrawBitmap(
+            let (to, smooth) = match over {
+                Some((wide, tall)) => (
+                    Some(D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: wide,
+                        bottom: tall,
+                    }),
+                    D2D1_INTERPOLATION_MODE_LINEAR,
+                ),
+                None => (None, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR),
+            };
+            self.context.DrawBitmap(
                 &bitmap,
-                None,
+                to.as_ref().map(std::ptr::from_ref),
                 1.0,
-                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                smooth,
                 None,
                 None,
             );
             Ok(())
-        })
+        }
     }
 }
 

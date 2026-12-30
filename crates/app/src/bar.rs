@@ -2,33 +2,30 @@
 
 use crate::{
     beside::{self, Face, Piece, Row},
-    capture::Signs,
+    figures::Figures,
     material,
-    meters::{Dial, DialLook, Dials, Rates, RatesLook},
-    pill::{self, AtHome, PillLook},
-    player::{Media, MediaLook},
+    meters::{Dial, DialLook, Dials},
+    pill::{self, PillLook, Runs},
+    signs::Signs,
     tilemap::{MapLook, PlacedMap},
     tip::Tip,
-    view::{Kit, Label, Leaving, Sky, SkyLook, WorkspaceLook, Workspaces, place},
+    track::{Track, TrackLook},
+    view::{Kit, Label, Leaving, TabLook, Tabs, Tag, TagLook, place},
 };
 use quartz_core::{
-    arrangement::MOST_GROUPS,
+    arrangement::most_groups,
     equalizer::BARS,
-    glaze::{Mode, Workspace},
-    home::{Phase, Pill},
     layout::{
-        Beside, ClockPlaces, Content, Hit, MediaParts, MediaPlaces, Placed, Places, Span,
-        TrayPlaces, places,
+        Content, Hit, IconPlaces, LinePlaces, LineSize, NoteSize, Placed, Places, Span, TabPlaces,
+        TabsSize, TrackParts, TrackPlaces, TrackSize, places,
     },
-    limits::Ring,
+    line::Line,
     presets::Theme,
-    settings::{
-        AdaptiveBy, Animations, Backdrop, BarArt, Edge, Gradient, Item, LimitCount, MediaStyle,
-        Settings, Skin,
-    },
-    tiling::{Spot, layouts::Size, map::map},
+    settings::{AdaptiveBy, Animations, Backdrop, Edge, Gradient, Item, Settings, Skin},
+    tabs::{self, Says},
+    track::{self, Bars, Control},
     turntable::Turntable,
-    weather::{Reading, temperature},
+    widget::{Face as Shown, Figure, Mini, Ringed, Symbol},
 };
 use quartz_gfx::{
     color,
@@ -40,12 +37,8 @@ use quartz_gfx::{
 use quartz_platform::{
     clock::ticks,
     icons::{self, Of},
-    image::Picture,
-    load::Load,
-    media::Playing,
-    volume::Level,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 use windows::{
     UI::Color,
     UI::Composition::{
@@ -56,50 +49,23 @@ use windows::{
 use windows_core::{Interface, PCWSTR, Result, h};
 use windows_numerics::Vector2;
 
+pub use crate::parts::Pictures;
+
 /// What's shown on every monitor, wherever it came from.
 #[derive(Clone, Debug, Default)]
 pub struct State {
-    /// The time and the date.
-    pub clock: [String; 2],
-    pub playing: Option<Playing>,
     /// Those that are known by now.
     pub icons: HashMap<Of, icons::Icon>,
-    /// GlazeWM's modes that are on, and whether it leaves windows alone.
-    pub modes: Vec<Mode>,
-    pub paused: bool,
-    pub load: Load,
-    /// None without anything to play to.
-    pub volume: Option<Level>,
-    /// None until it's known.
-    pub weather: Option<Reading>,
-    /// Like `en-US`, and empty while that isn't known.
-    pub keyboard: String,
     /// Whether every click goes through.
     pub through: bool,
     /// What's wrong with the settings file, while the bar says so.
     pub mistakes: Vec<String>,
     /// Whether there's a newer version.
     pub update: bool,
-    /// How much of the wait before a restart or shutdown is left, in percent.
-    pub coming: Option<u8>,
-    /// What's left of the plan of each account.
-    pub limits: Vec<Ring>,
-    /// Whether something listens through a microphone, and looks through a camera.
-    pub capture: [bool; 2],
-    /// What runs in the home section, with the part of the focus.
-    pub home: Option<(Pill, Option<Phase>)>,
-    /// The pinned icons of the tray, and None while that's off.
-    pub tray: Option<Vec<Pin>>,
-}
-
-/// An icon of the tray.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Pin {
-    pub key: String,
-    pub tip: String,
-    /// In the size it's shown in, and as it came.
-    pub picture: Option<Arc<Picture>>,
-    pub whole: Option<Arc<Picture>>,
+    /// What each widget shows, of those that show something, but for what's different on each monitor.
+    pub widgets: Vec<(Item, Shown)>,
+    /// The pictures the faces of widgets name.
+    pub pictures: Pictures,
 }
 
 /// What's only about the bar of one monitor.
@@ -107,24 +73,32 @@ pub struct Pin {
 pub struct Here {
     /// Whether it's the main one, which has every section.
     pub main: bool,
-    /// Its monitor's, from the left as GlazeWM counts them, from 1. 0 while it isn't known.
-    pub number: usize,
-    pub workspaces: Vec<Workspace>,
+    /// What the widgets show that show something else on each monitor.
+    pub faces: Vec<(Item, Shown)>,
+    /// Whether the keyboard is on this monitor.
+    pub focused: bool,
     pub hover: Option<Hit>,
     /// What the button went down on, while it's down and the pointer still there.
     pub pressed: Option<Hit>,
-    /// Whether the flyout of the tray is open here.
-    pub unfolded: bool,
+    /// The widget with pictures whose flyout is open here.
+    pub unfolded: Option<Item>,
 }
 
 impl Here {
-    /// The one that shows on this monitor.
-    pub fn shown(&self) -> Option<&Workspace> {
-        self.workspaces.iter().find(|space| space.is_displayed)
+    /// What every widget shows here.
+    pub fn all<'a>(&'a self, state: &'a State) -> impl Iterator<Item = &'a (Item, Shown)> {
+        self.faces.iter().chain(&state.widgets)
     }
 
-    pub fn on_media(&self) -> bool {
-        self.hover.is_some_and(Hit::is_media)
+    pub fn face<'a>(&'a self, state: &'a State, item: Item) -> Option<&'a Shown> {
+        self.all(state).find(|one| one.0 == item).map(|one| &one.1)
+    }
+
+    pub fn tabs<'a>(&'a self, state: &'a State, item: Item) -> Option<&'a tabs::Tabs> {
+        match self.face(state, item)? {
+            Shown::Tabs(tabs) => Some(tabs),
+            _ => None,
+        }
     }
 }
 
@@ -150,20 +124,104 @@ pub fn window_rect(settings: &Settings, monitor: RECT, scale: f32) -> RECT {
     }
 }
 
+/// What to show of a widget that isn't a ring.
+fn tag(state: &State, here: &Here, item: Item) -> Option<TagLook> {
+    let face = here.face(state, item)?;
+    let Shown::Label { symbol, text, ink } = face else {
+        return None;
+    };
+    Some(TagLook {
+        icon: crate::view::symbol(*symbol),
+        text: text.clone(),
+        ink: *ink,
+    })
+}
+
+/// What a widget says that shows words alone.
+fn words<'a>(state: &'a State, here: &'a Here, item: Item) -> Option<&'a str> {
+    let face = here.face(state, item)?;
+    match face {
+        Shown::Words { text } => Some(text),
+        _ => None,
+    }
+}
+
+/// The rings of a widget that shows several.
+fn rings<'a>(state: &'a State, here: &'a Here, item: Item) -> Option<&'a [Ringed]> {
+    let face = here.face(state, item)?;
+    match face {
+        Shown::Rings(all) => Some(all),
+        _ => None,
+    }
+}
+
+/// What a widget says that shows figures: the room for them, and they.
+fn figures<'a>(
+    state: &'a State,
+    here: &'a Here,
+    item: Item,
+) -> Option<(&'a (String, String), &'a [Figure])> {
+    let face = here.face(state, item)?;
+    match face {
+        Shown::Figures { room, figures } => Some((room, figures)),
+        _ => None,
+    }
+}
+
+/// What a widget says is playing.
+fn track<'a>(state: &'a State, here: &'a Here, item: Item) -> Option<&'a track::Track> {
+    let face = here.face(state, item)?;
+    match face {
+        Shown::Track(track) => Some(track),
+        _ => None,
+    }
+}
+
+/// How far the cover of each has turned, which goes on when it's made again.
+type Tables = Vec<(Item, Turntable)>;
+
+/// The small pictures of a widget that has several.
+fn icons<'a>(state: &'a State, here: &'a Here, item: Item) -> Option<&'a [Mini]> {
+    let face = here.face(state, item)?;
+    match face {
+        Shown::Icons { icons } => Some(icons),
+        _ => None,
+    }
+}
+
+fn line<'a>(state: &'a State, here: &'a Here, item: Item) -> Option<&'a Line> {
+    match here.face(state, item)? {
+        Shown::Line(line) => Some(line),
+        _ => None,
+    }
+}
+
 /// How long it takes to come and go as a whole.
 pub const APPEAR: f64 = 0.15;
 
+/// Its style, and whether it has bars and an icon.
+type Built = (track::Style, bool, bool);
+
 enum View {
-    Workspaces(Workspaces, Row, Option<PlacedMap>, ContainerVisual),
-    /// With what runs beside it, and where that is.
-    Clock(Label, Vec<SpriteVisual>, AtHome, ContainerVisual, Signs),
-    Media(Media),
+    Tabs(Tabs, Row, Option<PlacedMap>, ContainerVisual),
+    Line(Box<LineView>),
+    /// With what it's built by.
+    Track(Track, Built),
     Dial(Dial),
-    Limits(Dials),
-    Network(Rates),
-    Weather(Sky),
-    Keyboard(Label),
-    Tray(Row),
+    Rings(Dials),
+    Figures(Figures),
+    Tag(Tag),
+    Words(Label),
+    Icons(Row),
+}
+
+/// Words with dots around them, with what runs beside them, where that is, and signs.
+struct LineView {
+    label: Label,
+    dots: Vec<SpriteVisual>,
+    pill: Runs,
+    at: ContainerVisual,
+    signs: Signs,
 }
 
 /// One item on its island.
@@ -205,9 +263,9 @@ pub struct Bar {
     islands: Vec<Option<Island>>,
     /// Whether it's light behind each, once that's known. Kept for groups that go, as they may come back before anyone looks
     /// behind them again.
-    light: [Option<bool>; MOST_GROUPS],
+    light: Vec<Option<bool>>,
     /// When each island last got another theme by that.
-    shaded: [f64; MOST_GROUPS],
+    shaded: Vec<f64>,
     parts: Vec<Part>,
     warning: Option<Mark>,
     /// The island that's faded, and how opaque it is.
@@ -257,8 +315,8 @@ impl Bar {
             leaving: Leaving::default(),
             behind: None,
             islands: Vec::new(),
-            light: [None; MOST_GROUPS],
-            shaded: [f64::NEG_INFINITY; MOST_GROUPS],
+            light: vec![None; most_groups()],
+            shaded: vec![f64::NEG_INFINITY; most_groups()],
             parts: Vec::new(),
             warning: None,
             faded: None,
@@ -308,7 +366,7 @@ impl Bar {
         state: &State,
         here: &Here,
     ) -> Result<()> {
-        let table = self.table();
+        let tables = self.tables();
         let old = std::mem::replace(
             &mut self.root,
             self.kit.mover.compositor.CreateContainerVisual()?,
@@ -323,7 +381,7 @@ impl Bar {
             .add(&self.everything, old.cast()?, &self.kit.mover)?;
         (self.islands, self.parts) = (Vec::new(), Vec::new());
         (self.warning, self.behind) = (None, None);
-        self.show(state, here, table)
+        self.show(state, here, &tables)
     }
 
     /// What's made from here on is for this island.
@@ -343,7 +401,7 @@ impl Bar {
             // All of them with the whole bar, so that a group that comes later is right from the start.
             let numbers = match self.settings.theme.adaptive_by {
                 AdaptiveBy::Group => number..number + 1,
-                AdaptiveBy::Bar => 0..MOST_GROUPS,
+                AdaptiveBy::Bar => 0..most_groups(),
             };
             for number in numbers {
                 let before = self.theme(number);
@@ -369,12 +427,12 @@ impl Bar {
         state: &State,
         here: &Here,
     ) -> Result<()> {
-        let (mut other, mut table) = (false, Turntable::default());
+        let (mut other, mut tables) = (false, Tables::new());
         for number in others {
             self.shaded[number] = now;
             // Before the island with the cover goes.
             if !std::mem::replace(&mut other, true) {
-                table = self.table();
+                tables = self.tables();
             }
             if let Some(island) = self.islands.get_mut(number).and_then(Option::take) {
                 let old = island.root.cast()?;
@@ -390,24 +448,18 @@ impl Bar {
             }
         }
         if other {
-            self.show(state, here, table)
+            self.show(state, here, &tables)
         } else {
             Ok(())
         }
     }
 
-    fn media(&self) -> Option<&Media> {
-        self.parts.iter().find_map(|part| {
-            if let View::Media(media) = &part.view {
-                Some(media)
-            } else {
-                None
-            }
-        })
-    }
-
-    fn table(&self) -> Turntable {
-        self.media().map(Media::table).unwrap_or_default()
+    fn tables(&self) -> Tables {
+        let of = |part: &Part| match &part.view {
+            View::Track(track, _) => Some((part.item, track.table())),
+            _ => None,
+        };
+        self.parts.iter().filter_map(of).collect()
     }
 
     /// What an island is made of, and its shape.
@@ -419,6 +471,7 @@ impl Bar {
             radius: kit.painter.px(self.settings.radius()),
             flare: kit.painter.px(self.settings.flare()),
             curves: self.places.curves[number],
+            point: None,
         };
         let material = material::of(
             &self.settings,
@@ -449,11 +502,11 @@ impl Bar {
     }
 
     pub fn update(&mut self, state: &State, here: &Here) -> Result<()> {
-        let table = self.table();
-        self.show(state, here, table)
+        let tables = self.tables();
+        self.show(state, here, &tables)
     }
 
-    fn show(&mut self, state: &State, here: &Here, table: Turntable) -> Result<()> {
+    fn show(&mut self, state: &State, here: &Here, tables: &Tables) -> Result<()> {
         let scale = self.kit.painter.scale;
         let measure = |text: &str, bold| {
             self.kit
@@ -462,56 +515,104 @@ impl Bar {
                 .map(|t| t.width / scale)
         };
         let content = Content {
-            workspaces: here
-                .workspaces
-                .iter()
-                .map(|w| Ok((measure(w.label(), w.is_displayed)?, w.is_displayed)))
-                .collect::<Result<_>>()?,
-            paused: state.paused,
-            modes: state
-                .modes
-                .iter()
-                .map(|mode| measure(mode.label(), false))
-                .collect::<Result<_>>()?,
-            windows: here.shown().map_or(0, |space| space.windows.len()),
-            time: measure(&state.clock[0], false)?,
-            clock: measure(&clock_text(&state.clock, true), false)?,
-            title: state
-                .playing
-                .as_ref()
-                .map(|playing| measure(&playing.title, false))
-                .transpose()?,
-            progress: state
-                .playing
-                .as_ref()
-                .and_then(|playing| playing.timeline)
-                .map_or(Ok(0.0), |line| measure(&line.widest(), false))?,
-            network: Rates::width(&self.kit, self.settings.network.units)? / scale,
-            volume: state.volume.is_some(),
-            tray: state.tray.as_ref().map(Vec::len),
-            battery: state.load.battery.is_some(),
-            weather: self
-                .sky(state)
-                .map(|look| {
-                    let rem = self.settings.theme.font_size;
-                    measure(&look.text, false).map(|text| Sky::width(rem, text))
+            tabs: here
+                .all(state)
+                .filter_map(|(item, _)| Some((*item, here.tabs(state, *item)?)))
+                .map(|(item, tabs)| {
+                    let note = |note: &tabs::Note| {
+                        let width = match &note.says {
+                            Says::Sign(..) => None,
+                            Says::Words(text) => Some(measure(text, false)?),
+                        };
+                        Ok(NoteSize {
+                            width,
+                            stays: note.stays,
+                        })
+                    };
+                    let all = tabs.tabs.iter();
+                    let size = TabsSize {
+                        style: tabs.style,
+                        thin: tabs.thin,
+                        tabs: all
+                            .map(|tab| Ok((measure(&tab.label, tab.current)?, tab.current)))
+                            .collect::<Result<_>>()?,
+                        map: tabs.map.as_ref().map(|_| self.ratio()),
+                        notes: tabs.notes.iter().map(note).collect::<Result<_>>()?,
+                        windows: tabs.windows.len(),
+                    };
+                    Ok((item, size))
                 })
-                .transpose()?,
-            keyboard: (!state.keyboard.is_empty())
-                .then(|| measure(&self.settings.keyboard.name(&state.keyboard), true))
-                .transpose()?,
-            limits: state.limits.len(),
-            capture: state.capture.iter().filter(|used| **used).count(),
-            home: state
-                .home
-                .as_ref()
-                .map(|(pill, _)| {
-                    pill::width(&self.kit.painter, self.settings.theme.font_size, pill)
+                .collect::<Result<_>>()?,
+            lines: here
+                .all(state)
+                .filter_map(|(item, _)| Some((*item, line(state, here, *item)?)))
+                .map(|(item, line)| {
+                    let pill = line.pill.as_ref();
+                    let pill = pill.map(|pill| {
+                        pill::width(&self.kit.painter, self.settings.theme.font_size, pill)
+                    });
+                    let size = LineSize {
+                        short: measure(&line.short, false)?,
+                        long: measure(&line.long, false)?,
+                        keeps: line.keeps,
+                        dots: line.dots,
+                        signs: line.signs.len(),
+                        pill: pill.transpose()?,
+                    };
+                    Ok((item, size))
                 })
-                .transpose()?,
+                .collect::<Result<_>>()?,
+            tracks: here
+                .all(state)
+                .filter_map(|(item, _)| Some((*item, track(state, here, *item)?)))
+                .map(|(item, track)| {
+                    let size = TrackSize {
+                        title: measure(&track.title, false)?,
+                        progress: track
+                            .line
+                            .map_or(Ok(0.0), |line| measure(&line.widest(), false))?,
+                        style: track.style,
+                        bars: track.bars.is_some(),
+                        icon: track.program.is_some(),
+                    };
+                    Ok((item, size))
+                })
+                .collect::<Result<_>>()?,
+            icons: here
+                .all(state)
+                .filter_map(|(item, _)| Some((*item, icons(state, here, *item)?.len())))
+                .collect(),
+            rings: here
+                .all(state)
+                .filter_map(|(item, _)| Some((*item, rings(state, here, *item)?.len())))
+                .collect(),
+            widgets: here
+                .all(state)
+                .map(|(item, face)| {
+                    let width = match face {
+                        Shown::Ring { .. }
+                        | Shown::Gauge { .. }
+                        | Shown::Button { .. }
+                        | Shown::Bare { .. }
+                        | Shown::Rings(_)
+                        | Shown::Icons { .. }
+                        | Shown::Track(_)
+                        | Shown::Tabs(_)
+                        | Shown::Line(_) => None,
+                        Shown::Words { text } => Some(measure(text, true)?),
+                        Shown::Figures { room, figures } => {
+                            Some(Figures::width(&self.kit, room, figures.len())? / scale)
+                        }
+                        Shown::Label { text, .. } => Some(Tag::width(
+                            self.settings.theme.font_size,
+                            measure(text, false)?,
+                        )),
+                    };
+                    Ok((*item, width))
+                })
+                .collect::<Result<_>>()?,
             through: state.through,
             warning: !state.mistakes.is_empty() || state.update,
-            tiling: here.shown().map(|_| self.ratio()),
             main: here.main,
         };
         let width = (self.monitor.right - self.monitor.left) as f32 / scale;
@@ -553,8 +654,29 @@ impl Bar {
             }
         }
         for index in (0..self.parts.len()).rev() {
-            let now = self.places.item(self.parts[index].item);
-            if now.is_none_or(|now| now.island != self.parts[index].island) {
+            let item = self.parts[index].item;
+            let now = self.places.item(item);
+            // A widget can go from a ring to a label.
+            let other = matches!(self.parts[index].view, View::Tag(_))
+                != tag(state, here, item).is_some()
+                || matches!(self.parts[index].view, View::Words(_))
+                    != words(state, here, item).is_some()
+                || matches!(self.parts[index].view, View::Figures(_))
+                    != figures(state, here, item).is_some()
+                || match &self.parts[index].view {
+                    View::Track(_, built) => Some(*built),
+                    _ => None,
+                } != track(state, here, item).map(track::Track::build)
+                || match &self.parts[index].view {
+                    View::Tabs(row, ..) => Some(row.style()),
+                    _ => None,
+                } != here.tabs(state, item).map(|tabs| tabs.style)
+                || match &self.parts[index].view {
+                    View::Line(line) => Some(line.dots.len()),
+                    _ => None,
+                } != line(state, here, item)
+                    .map(|line| line.dots.iter().filter(|dot| **dot).count());
+            if other || now.is_none_or(|now| now.island != self.parts[index].island) {
                 let part = self.parts.remove(index);
                 if let Some(island) = &self.islands[part.island] {
                     self.leaving
@@ -574,7 +696,7 @@ impl Bar {
                 }
                 None => {
                     let fresh = fresh.contains(&placed.island);
-                    if let Some(part) = self.part(placed, state, here, table, fresh)? {
+                    if let Some(part) = self.part(placed, state, here, tables, fresh)? {
                         self.parts.push(part);
                     }
                 }
@@ -596,8 +718,7 @@ impl Bar {
     /// The colours of the background, at its top and bottom.
     fn behind_colors(&self, here: &Here) -> [Color; 2] {
         let theme = self.theme(self.middle());
-        let focused = here.workspaces.iter().any(|workspace| workspace.has_focus);
-        let (rgb, alpha) = if focused {
+        let (rgb, alpha) = if here.focused {
             theme.bg_focused
         } else {
             theme.bg_unfocused
@@ -762,10 +883,14 @@ impl Bar {
         self.settings.clone_from(settings);
     }
 
-    /// Whether the clock and the music are one piece here, with both there.
-    pub fn is_joined(&self) -> bool {
-        let media = self.places.media.as_ref();
-        media.is_some_and(|media| media.joined.is_some())
+    /// The two that are one piece here, with both there.
+    pub fn joined(&self) -> Option<[Item; 2]> {
+        self.places.joined
+    }
+
+    /// The section with what's playing that the pointer is on.
+    pub fn track_under(&self, here: &Here) -> Option<Item> {
+        self.places.track_under(here.hover)
     }
 
     /// Where a section is on the screen, or the map of the windows: its island, the top and the bottom of that, and the middle
@@ -777,10 +902,14 @@ impl Bar {
             x: 0.0,
             ..placed.span
         };
-        let of = self.places.beside.layout.filter(|_| map).unwrap_or(whole);
+        let beside = self
+            .places
+            .tabs_of(item)
+            .filter(|_| map)
+            .and_then(|tabs| tabs.map);
+        let of = beside.unwrap_or(whole);
         let mut middle = start + of.x + of.width / 2.0;
-        let pair = [Item::Clock, Item::Media];
-        if self.is_joined()
+        if let Some(pair) = self.joined()
             && pair.contains(&item)
             && let [Some((one, a)), Some((two, b))] = pair.map(|item| self.start_of(item))
         {
@@ -788,6 +917,16 @@ impl Bar {
         }
         let (top, bottom) = (place.top + self.window.top, place.bottom + self.window.top);
         Some((placed.island, (top, bottom), middle as i32))
+    }
+
+    /// The same for the warning sign, while there is one.
+    pub fn warning_anchor(&self) -> Option<(usize, (i32, i32), i32)> {
+        let (number, span) = self.places.warning?;
+        let island = self.places.islands[number]?;
+        let place = self.box_of(island);
+        let middle = self.window.left as f32 + island.x + span.x + span.width / 2.0;
+        let sides = (place.top + self.window.top, place.bottom + self.window.top);
+        Some((number, sides, middle as i32))
     }
 
     /// A line of text beside it, about what's at `x` from the left of its window.
@@ -818,7 +957,7 @@ impl Bar {
         }: Placed,
         state: &State,
         here: &Here,
-        table: Turntable,
+        tables: &Tables,
         fresh: bool,
     ) -> Result<Option<Part>> {
         self.dress(number);
@@ -837,42 +976,56 @@ impl Bar {
             kit.mover.ease(&root.cast()?, OPACITY, 1.0, 0.2)?;
         }
         let parts = island.content.Children()?;
-        if item == Item::Media {
-            // Its cover can be behind the clock too.
+        if track(state, here, item).is_some() {
+            // Its cover can be behind the one beside it too.
             parts.InsertAtBottom(&root)?;
         } else {
             parts.InsertAtTop(&root)?;
         }
         let view = match item {
-            Item::Workspaces => View::Workspaces(
-                Workspaces::new(kit, self.settings.workspaces.style, &root)?,
+            _ if let Some(tabs) = here.tabs(state, item) => View::Tabs(
+                Tabs::new(kit, tabs.style, &root)?,
                 Row::new(kit, &root)?,
                 None,
                 root.clone(),
             ),
-            Item::Clock => {
-                let dots = self.places.clock.dots.iter();
-                let dots = dots.map(|dot| beside::dot(kit, &root, dot.width));
-                let pill = kit.mover.compositor.CreateContainerVisual()?;
-                root.Children()?.InsertAtTop(&pill)?;
+            _ if let Some(places) =
+                line(state, here, item).and_then(|_| self.places.line_of(item)) =>
+            {
+                let dots = places
+                    .dots
+                    .iter()
+                    .map(|dot| beside::dot(kit, &root, dot.width));
+                let at = kit.mover.compositor.CreateContainerVisual()?;
+                root.Children()?.InsertAtTop(&at)?;
                 let dots = dots.collect::<Result<_>>()?;
-                View::Clock(
-                    Label::new(kit, &root)?,
+                View::Line(Box::new(LineView {
+                    label: Label::new(kit, &root)?,
                     dots,
-                    AtHome::new(&pill),
-                    pill,
-                    Signs::new(&root),
+                    pill: Runs::new(&at),
+                    at,
+                    signs: Signs::new(&root),
+                }))
+            }
+            _ if let Some(track) = track(state, here, item) => {
+                let Some(look) = self.track_look(item, track, state, here) else {
+                    return Ok(None);
+                };
+                let table = tables
+                    .iter()
+                    .find(|one| one.0 == item)
+                    .map(|one| one.1)
+                    .unwrap_or_default();
+                View::Track(
+                    Track::new(kit, &root, look, table, &mut self.leaving)?,
+                    track.build(),
                 )
             }
-            Item::Weather => View::Weather(Sky::new(kit, &root)?),
-            Item::Keyboard => View::Keyboard(Label::new(kit, &root)?),
-            Item::Limits => View::Limits(Dials::new(&root)?),
-            Item::Network => View::Network(Rates::new(kit, &root, self.settings.network.units)?),
-            Item::Tray => View::Tray(Row::new(kit, &root)?),
-            Item::Media => match self.media_look(state, here) {
-                Some(look) => View::Media(Media::new(kit, &root, look, table, &mut self.leaving)?),
-                None => return Ok(None),
-            },
+            _ if icons(state, here, item).is_some() => View::Icons(Row::new(kit, &root)?),
+            _ if tag(state, here, item).is_some() => View::Tag(Tag::new(kit, &root)?),
+            _ if words(state, here, item).is_some() => View::Words(Label::new(kit, &root)?),
+            _ if rings(state, here, item).is_some() => View::Rings(Dials::new(&root)?),
+            _ if figures(state, here, item).is_some() => View::Figures(Figures::new(&root)),
             _ => match self.dial_look(item, state, here) {
                 Some(look) => View::Dial(Dial::new(kit, &root, look)?),
                 None => return Ok(None),
@@ -892,26 +1045,39 @@ impl Bar {
 
     fn change(&mut self, view: &mut View, item: Item, state: &State, here: &Here) -> Result<()> {
         match view {
-            View::Workspaces(row, beside, map, root) => {
-                let looks = here
-                    .workspaces
-                    .iter()
-                    .zip(&self.places.workspaces)
-                    .enumerate()
-                    .map(|(index, (workspace, place))| WorkspaceLook {
-                        id: workspace.id.clone(),
-                        label: workspace.label().to_owned(),
-                        place: *place,
-                        color: self.kit.theme.workspace(&workspace.name, index),
-                        current: workspace.is_displayed,
-                        hovered: here.hover == Some(Hit::Workspace(index)),
-                        dim: self.settings.workspaces.dim_empty
-                            && workspace.windows.is_empty()
-                            && !workspace.is_displayed,
-                    });
+            View::Tabs(row, beside, map, root) => {
+                let Some((tabs, places)) = here.tabs(state, item).zip(self.places.tabs_of(item))
+                else {
+                    return Ok(());
+                };
+                let theme = &self.kit.theme;
+                let looks =
+                    tabs.tabs
+                        .iter()
+                        .zip(&places.tabs)
+                        .enumerate()
+                        .map(|(index, (tab, place))| TabLook {
+                            key: tab.key.clone(),
+                            label: tab.label.clone(),
+                            place: *place,
+                            color: quartz_core::colors::of(theme, &tab.color).unwrap_or(theme.text),
+                            current: tab.current,
+                            hovered: here.hover == Some(Hit::Tab(item, index)),
+                            dim: tab.dim,
+                        });
                 row.update(&self.kit, looks.collect(), &mut self.leaving)?;
-                match self.places.beside.layout.zip(self.map_look(here)) {
-                    Some((span, look)) => {
+                match places.map.zip(tabs.map.as_ref()) {
+                    Some((span, shown)) => {
+                        let hovered = here.hover == Some(Hit::Map(item));
+                        let look = MapLook {
+                            map: shown.clone(),
+                            ratio: self.ratio(),
+                            rgb: if hovered {
+                                theme.accent
+                            } else {
+                                theme.tiling_direction
+                            },
+                        };
                         let map = match map {
                             Some(map) => map,
                             None => map.insert(PlacedMap::new(&self.kit, root, span.x)?),
@@ -924,27 +1090,41 @@ impl Bar {
                         }
                     }
                 }
-                let pieces = self.pieces(state, here);
+                let pieces = self.beside_tabs(item, tabs, places, state, here);
                 beside.update(&self.kit, pieces, &mut self.leaving)
             }
-            View::Clock(label, dots, pill, at, signs) => {
-                let places = &self.places.clock;
+            View::Line(view) => {
+                let Some((line, places)) = line(state, here, item).zip(self.places.line_of(item))
+                else {
+                    return Ok(());
+                };
+                let LineView {
+                    label,
+                    dots,
+                    pill,
+                    at,
+                    signs,
+                } = &mut **view;
                 for (dot, span) in dots.iter().zip(&places.dots) {
                     let x = span.x.round();
                     self.kit.mover.ease(&dot.cast()?, X, x, 0.001)?;
                 }
-                let text = clock_text(&state.clock, places.date);
-                let media = self.places.media.as_ref();
-                let joined = media.is_some_and(|media| media.joined.is_some());
-                let cover = state.playing.as_ref().is_some_and(|p| p.cover.is_some());
-                let covered = joined && cover && self.settings.media.bar_art != BarArt::Off;
+                // By that of the one it's one piece with.
+                let mut pair = self
+                    .places
+                    .joined
+                    .filter(|pair| pair.contains(&item))
+                    .into_iter()
+                    .flatten();
+                let covered = pair
+                    .any(|other| track(state, here, other).is_some_and(track::Track::is_covered));
                 if label.covered(covered) {
                     for (dot, span) in dots.iter().zip(&places.dots) {
                         beside::paint_dot(&self.kit, dot, span.width, covered)?;
                     }
                 }
-                label.update(&self.kit, &text, places.text.x)?;
-                signs.update(&self.kit, state.capture, places.signs, &mut self.leaving)?;
+                label.update(&self.kit, line.text(places.long), places.text.x)?;
+                signs.update(&self.kit, &line.signs, places.signs, &mut self.leaving)?;
                 if let Some(span) = places.pill {
                     // It comes where it belongs, and only then moves with the text.
                     let x = span.x.round();
@@ -961,43 +1141,51 @@ impl Bar {
                         )?;
                     }
                 }
-                let look = state.home.clone().filter(|_| places.pill.is_some());
-                let look = look.map(|(pill, phase)| PillLook {
+                let look = line.pill.clone().filter(|_| places.pill.is_some());
+                let look = look.map(|pill| PillLook {
                     pill,
-                    phase,
                     covered,
                     hovered: here.hover == Some(Hit::Item(item)),
                 });
                 pill.update(&self.kit, look, &mut self.leaving)
             }
-            View::Keyboard(label) => {
-                let name = self.settings.keyboard.name(&state.keyboard);
-                label.write(&self.kit, &name, 0.0, self.kit.theme.keyboard, true)
+            View::Words(label) => {
+                let theme = &self.kit.theme;
+                let color = quartz_core::colors::of(theme, item.name()).unwrap_or(theme.text);
+                let text = words(state, here, item).unwrap_or_default();
+                label.write(&self.kit, text, 0.0, color, true)
             }
-            View::Tray(row) => {
-                let pieces = self.tray_pieces(state, here);
+            View::Icons(row) => {
+                let pieces = self.icon_pieces(item, state, here);
                 row.update(&self.kit, pieces, &mut self.leaving)
             }
-            View::Limits(dials) => {
-                let used = self.settings.limits.count == LimitCount::Used;
+            View::Rings(dials) => {
                 let hovered = here.hover == Some(Hit::Item(item));
-                let look = |ring| DialLook::limit(&self.kit.theme, ring, used, hovered);
-                dials.update(&self.kit, state.limits.iter().map(look).collect())
+                let look = |one| DialLook::ringed(&self.kit.theme, one, hovered);
+                let all = rings(state, here, item).unwrap_or_default();
+                dials.update(&self.kit, all.iter().map(look).collect(), &mut self.leaving)
             }
-            View::Weather(sky) => match self.sky(state) {
-                Some(look) => sky.update(&self.kit, look),
+            View::Tag(view) => match tag(state, here, item) {
+                Some(look) => view.update(&self.kit, look),
                 None => Ok(()),
             },
-            View::Network(rates) => rates.update(
-                &self.kit,
-                RatesLook::of(&self.settings, &state.load.network),
-            ),
-            View::Media(media) => match self.media_look(state, here) {
-                Some(look) => media.update(&self.kit, look, &mut self.leaving),
+            View::Figures(view) => match figures(state, here, item) {
+                Some((room, all)) => {
+                    let theme = &self.kit.theme;
+                    let color = quartz_core::colors::of(theme, item.name()).unwrap_or(theme.text);
+                    view.update(&self.kit, room, all, color)
+                }
                 None => Ok(()),
             },
+            View::Track(view, _) => {
+                let look = track(state, here, item)
+                    .and_then(|track| self.track_look(item, track, state, here));
+                look.map_or(Ok(()), |look| {
+                    view.update(&self.kit, look, &mut self.leaving)
+                })
+            }
             View::Dial(dial) => match self.dial_look(item, state, here) {
-                Some(look) => dial.update(&self.kit, look),
+                Some(look) => dial.update(&self.kit, look, &mut self.leaving),
                 None => Ok(()),
             },
         }
@@ -1009,50 +1197,18 @@ impl Bar {
         (self.monitor.right - self.monitor.left) as f32 / height as f32
     }
 
-    fn map_look(&self, here: &Here) -> Option<MapLook> {
-        let space = here.shown()?;
-        let on = Spot {
-            number: here.number,
-            width: f64::from(self.monitor.right - self.monitor.left),
-            height: f64::from(self.monitor.bottom - self.monitor.top),
-        };
-        let size = Size {
-            width: on.width,
-            height: on.height,
-        };
-        let place = quartz_core::tiling::Place::Workspace {
-            name: space.name.clone(),
-            on,
-        };
-        let hovered = here.hover == Some(Hit::Layout);
-        Some(MapLook {
-            map: map(
-                space,
-                &self.settings.tiling.at(&place),
-                self.settings.auto_tiling,
-                size,
-            ),
-            ratio: self.ratio(),
-            rgb: if hovered {
-                self.kit.theme.accent
-            } else {
-                self.kit.theme.tiling_direction
-            },
-        })
-    }
-
     /// The windows on the map, where they're drawn or going, on the screen: id, left, top, width, height and how much
     /// each stands out.
     pub fn mapped(&self) -> Vec<(String, [f32; 4], f32)> {
-        let Some((_, x)) = self.start_of(Item::Workspaces) else {
+        let map = self.parts.iter().find_map(|part| match &part.view {
+            View::Tabs(_, _, map, _) => Some((self.start_of(part.item)?.1, map.as_ref()?)),
+            _ => None,
+        });
+        let Some((x, map)) = map else {
             return Vec::new();
         };
         let y = self.window.top as f32 + self.top;
-        let map = self.parts.iter().find_map(|part| match &part.view {
-            View::Workspaces(_, _, map, _) => map.as_ref(),
-            _ => None,
-        });
-        let drawn = map.into_iter().flat_map(PlacedMap::drawn);
+        let drawn = map.drawn();
         drawn
             .map(|(id, [left, top, w, h], alpha)| (id.to_owned(), [x + left, y + top, w, h], alpha))
             .collect()
@@ -1066,49 +1222,90 @@ impl Bar {
         Some((placed, x))
     }
 
-    fn sky(&self, state: &State) -> Option<SkyLook> {
-        state.weather.map(|now| SkyLook {
-            icon: Icon::Weather(now.sky, now.day),
-            text: temperature(now.celsius, self.settings.weather.unit),
-        })
-    }
-
     fn dial_look(&self, item: Item, state: &State, here: &Here) -> Option<DialLook> {
-        if item == Item::Power {
-            let pressed = here.pressed == Some(Hit::Item(item));
-            return Some(DialLook::power(&self.kit.theme, state.coming, pressed));
-        }
         if item == Item::Gear {
             return Some(DialLook::gear(
                 &self.kit.theme,
                 here.pressed == Some(Hit::Item(item)),
             ));
         }
-        DialLook::of(
-            item,
-            &self.kit.theme,
-            &self.settings,
-            &state.load,
-            state.volume,
-            (
-                here.hover == Some(Hit::Item(item)),
-                here.pressed == Some(Hit::Item(item)),
-            ),
-        )
+        if let Some(spec) = item.widget() {
+            let on = |hit| hit == Some(Hit::Item(item));
+            let touched = (on(here.hover), on(here.pressed));
+            let (color, percent, number) = match *here.face(state, item)? {
+                Shown::Ring {
+                    color,
+                    percent,
+                    number,
+                } => (color, percent, number),
+                Shown::Gauge {
+                    ref color,
+                    percent,
+                    alert,
+                    symbol,
+                } => {
+                    let icon = symbol.map_or(Icon::Drawn(spec.icon), crate::view::symbol);
+                    return Some(DialLook::gauge(
+                        &self.kit.theme,
+                        icon,
+                        color,
+                        (percent, alert),
+                        on(here.hover),
+                    ));
+                }
+                Shown::Button { ring } => {
+                    return Some(DialLook::button(
+                        &self.kit.theme,
+                        Icon::Drawn(spec.icon),
+                        ring,
+                        touched.1,
+                    ));
+                }
+                Shown::Bare {
+                    symbol,
+                    number,
+                    ink,
+                    alert,
+                } => {
+                    let shown = (number, ink, alert);
+                    return Some(DialLook::bare(
+                        &self.kit.theme,
+                        crate::view::symbol(symbol),
+                        shown,
+                        touched,
+                    ));
+                }
+                _ => return None,
+            };
+            let ring = (color, percent, number);
+            return Some(DialLook::widget(&self.kit.theme, spec.icon, ring, touched));
+        }
+        None
     }
 
-    /// The pinned icons, and what opens the flyout with the others, which points to where that is.
-    fn tray_pieces(&self, state: &State, here: &Here) -> Vec<Piece> {
-        let (theme, places) = (self.kit.theme, &self.places.tray);
-        let pins = state.tray.iter().flatten().zip(&places.pins).enumerate();
+    /// The pictures of a widget, and what opens its flyout with the rest, which points to where that is.
+    fn icon_pieces(&self, item: Item, state: &State, here: &Here) -> Vec<Piece> {
+        let theme = self.kit.theme;
+        let Some(places) = self.places.icons_of(item) else {
+            return Vec::new();
+        };
+        let pins = icons(state, here, item)
+            .unwrap_or_default()
+            .iter()
+            .zip(&places.pins)
+            .enumerate();
         let mut pieces: Vec<_> = pins
-            .map(|(at, (pin, span))| {
-                let picture = pin.picture.clone().map(Face::Picture);
+            .map(|(at, (icon, span))| {
+                let picture = icon
+                    .picture
+                    .as_ref()
+                    .and_then(|key| state.pictures.get(key));
+                let picture = picture.map(|picture| Face::Picture(picture.clone()));
                 Piece {
-                    key: format!("pin {}", pin.key),
+                    key: format!("pin {}", icon.key),
                     span: *span,
                     face: picture.unwrap_or(Face::Sign(Icon::Window, theme.process)),
-                    opacity: if here.hover == Some(Hit::Tray(at)) {
+                    opacity: if here.hover == Some(Hit::Icon(item, at)) {
                         1.0
                     } else {
                         0.85
@@ -1117,8 +1314,9 @@ impl Bar {
             })
             .collect();
         if let Some(span) = places.more {
-            let on = here.unfolded || here.hover == Some(Hit::Item(Item::Tray));
-            let up = (self.settings.bar.direction == Edge::Bottom) != here.unfolded;
+            let unfolded = here.unfolded == Some(item);
+            let on = unfolded || here.hover == Some(Hit::Item(item));
+            let up = (self.settings.bar.direction == Edge::Bottom) != unfolded;
             pieces.push(Piece {
                 key: "more".into(),
                 span,
@@ -1132,11 +1330,11 @@ impl Bar {
         pieces
     }
 
-    /// What's drawn of the tray: the key of each, where it is along the screen, how wide, and how much it shows.
-    pub fn tray_drawn(&self) -> Vec<(String, [f32; 3])> {
-        let part = self.parts.iter().find(|part| part.item == Item::Tray);
-        let (Some(View::Tray(row)), Some((_, start))) =
-            (part.map(|part| &part.view), self.start_of(Item::Tray))
+    /// What's drawn of a widget's pictures: the key of each, where it is along the screen, how wide, and how much it shows.
+    pub fn icons_drawn(&self, item: Item) -> Vec<(String, [f32; 3])> {
+        let part = self.parts.iter().find(|part| part.item == item);
+        let (Some(View::Icons(row)), Some((_, start))) =
+            (part.map(|part| &part.view), self.start_of(item))
         else {
             return Vec::new();
         };
@@ -1147,11 +1345,11 @@ impl Bar {
         row.drawn().map(one).collect()
     }
 
-    /// Where a pinned icon of the tray is on the screen.
-    pub fn pin_place(&self, at: usize) -> Option<RECT> {
-        let (placed, start) = self.start_of(Item::Tray)?;
+    /// Where a picture of a widget is on the screen.
+    pub fn pin_place(&self, item: Item, at: usize) -> Option<RECT> {
+        let (placed, start) = self.start_of(item)?;
         let bar = self.box_of(self.places.islands[placed.island]?);
-        let span = self.places.tray.pins.get(at)?;
+        let span = self.places.icons_of(item)?.pins.get(at)?;
         let left = start + span.x;
         Some(RECT {
             left: left.round() as i32,
@@ -1161,37 +1359,46 @@ impl Bar {
         })
     }
 
-    /// What's beside the workspaces.
-    fn pieces(&self, state: &State, here: &Here) -> Vec<Piece> {
-        let (theme, places) = (self.kit.theme, &self.places.beside);
+    /// What's beside the tabs of a widget, but for the map.
+    fn beside_tabs(
+        &self,
+        item: Item,
+        tabs: &tabs::Tabs,
+        places: &TabPlaces,
+        state: &State,
+        here: &Here,
+    ) -> Vec<Piece> {
+        let theme = self.kit.theme;
         let on = |hit: Hit| here.hover == Some(hit);
-        let lit = |hit: Hit, rgb| if on(hit) { theme.accent } else { rgb };
-        let piece = |key: &str, span: Span, face: Face| Piece {
-            key: key.into(),
+        let piece = |key: String, span: Span, face: Face| Piece {
+            key,
             span,
             face,
             opacity: 1.0,
         };
         let mut pieces = Vec::new();
-        if let Some(span) = places.through {
-            let face = Face::Sign(Icon::NoPointer, theme.click_through);
-            pieces.push(piece("through", span, face));
+        for (index, (note, span)) in tabs.notes.iter().zip(&places.notes).enumerate() {
+            let Some(span) = *span else { continue };
+            let face = match &note.says {
+                Says::Sign(symbol, color) => {
+                    let rgb = quartz_core::colors::of(&theme, color).unwrap_or(theme.text);
+                    Face::Sign(crate::view::symbol(*symbol), rgb)
+                }
+                Says::Words(text) => {
+                    let rgb = if on(Hit::Note(item, index)) {
+                        theme.accent
+                    } else {
+                        theme.text
+                    };
+                    Face::Text(text.clone(), rgb, self.kit.rem)
+                }
+            };
+            pieces.push(piece(format!("note {}", note.key), span, face));
         }
-        let Some(space) = here.shown() else {
-            return pieces;
-        };
-        if let Some(span) = places.paused {
-            pieces.push(piece("paused", span, Face::Sign(Icon::Pause, theme.paused)));
-        }
-        for (index, (mode, span)) in state.modes.iter().zip(&places.modes).enumerate() {
-            let rgb = lit(Hit::Mode(index), theme.text);
-            let face = Face::Text(mode.label().into(), rgb, self.kit.rem);
-            pieces.push(piece(&format!("mode {}", mode.name), *span, face));
-        }
-        for (place, index) in self.shown_windows(here).into_iter().enumerate() {
-            let window = &space.windows[index];
-            let bright = window.has_focus || on(Hit::Window(place));
-            let of = Of::Window(window.id.clone(), window.handle);
+        for (place, index) in shown_windows(tabs, places).into_iter().enumerate() {
+            let window = &tabs.windows[index];
+            let bright = window.focused || on(Hit::Window(item, place));
+            let of = Of::Window(window.key.clone(), window.handle);
             let face = match state.icons.get(&of) {
                 None => Face::Nothing,
                 Some(Some(picture)) => Face::Picture(picture.clone()),
@@ -1202,58 +1409,52 @@ impl Bar {
             let faded = matches!(face, Face::Picture(_)) && !bright;
             pieces.push(Piece {
                 opacity: if faded { 0.55 } else { 1.0 },
-                ..piece(&window.id, places.windows[place], face)
+                ..piece(window.key.clone(), places.windows[place], face)
             });
         }
         if let Some(span) = places.more {
-            let more = space.windows.len() - places.windows.len();
+            let more = tabs.windows.len() - places.windows.len();
             let face = Face::Text(format!("+{more}"), theme.text, 0.9 * self.kit.rem);
-            pieces.push(piece("more", span, face));
+            pieces.push(piece("more".into(), span, face));
         }
         pieces
     }
 
-    /// Which windows of the shown workspace have a place, in the order of those.
-    pub fn shown_windows(&self, here: &Here) -> Vec<usize> {
-        let beside = &self.places.beside;
-        let slots = beside.windows.len() + usize::from(beside.more.is_some());
-        let shown = here.shown().map(|space| space.shown_windows(slots));
-        let mut shown = shown.unwrap_or_default();
-        shown.truncate(beside.windows.len());
-        shown
+    /// Which window's icon has this place beside a widget's tabs.
+    pub fn window_at<'a>(
+        &self,
+        item: Item,
+        place: usize,
+        state: &'a State,
+        here: &'a Here,
+    ) -> Option<&'a tabs::Window> {
+        let tabs = here.tabs(state, item)?;
+        let index = *shown_windows(tabs, self.places.tabs_of(item)?).get(place)?;
+        tabs.windows.get(index)
     }
 
-    /// Whether how far the player is shows, and as numbers.
-    pub fn shows_progress(&self, here: &Here) -> (bool, bool) {
-        if self.places.media.is_none() {
+    /// Whether how far this is shows, and as numbers.
+    pub fn shows_progress(&self, item: Item, track: &track::Track, here: &Here) -> (bool, bool) {
+        if self.places.track(item).is_none() {
             return (false, false);
         }
-        let modern = matches!(
-            self.settings.media.style,
-            MediaStyle::Modern | MediaStyle::Off
-        );
+        let modern = matches!(track.style, track::Style::Modern | track::Style::Off);
         let time = match here.hover {
-            Some(Hit::Title) => true,
-            Some(hit) => modern && hit.is_media(),
-            None => false,
+            Some(Hit::Item(on)) => on == item,
+            Some(Hit::Control(on, _)) => modern && on == item,
+            _ => false,
         };
         (!modern || time, time)
     }
 
-    /// What's drawn of what runs in the home section.
-    pub fn capture(&self) -> [bool; 2] {
-        let clock = self.parts.iter().find_map(|part| match &part.view {
-            View::Clock(.., signs) => Some(signs.drawn()),
+    /// What's drawn beside the words of a widget: its signs, and what runs.
+    pub fn beside_line(&self, item: Item) -> (&[Symbol], Option<&PillLook>) {
+        let mut parts = self.parts.iter().filter(|part| part.item == item);
+        let drawn = parts.find_map(|part| match &part.view {
+            View::Line(line) => Some((line.signs.drawn(), line.pill.drawn())),
             _ => None,
         });
-        clock.unwrap_or_default()
-    }
-
-    pub fn pill(&self) -> Option<&PillLook> {
-        self.parts.iter().find_map(|part| match &part.view {
-            View::Clock(_, _, pill, ..) => pill.drawn(),
-            _ => None,
-        })
+        drawn.unwrap_or_default()
     }
 
     /// Shows how far something is by now, and nothing else.
@@ -1268,51 +1469,68 @@ impl Bar {
         done
     }
 
-    fn media_look(&self, state: &State, here: &Here) -> Option<MediaLook> {
-        let (playing, places) = state.playing.as_ref().zip(self.places.media.clone())?;
-        let settings = &self.settings.media;
-        let (progress, time) = self.shows_progress(here);
-        let line = playing.timeline;
+    fn track_look(
+        &self,
+        item: Item,
+        track: &track::Track,
+        state: &State,
+        here: &Here,
+    ) -> Option<TrackLook> {
+        let places = self.places.track(item)?.clone();
+        let (progress, time) = self.shows_progress(item, track, here);
         let now = ticks();
-        Some(MediaLook {
-            player: playing.app_id.clone(),
-            title: playing.title.clone(),
-            time: line
+        Some(TrackLook {
+            player: track.of.clone(),
+            title: track.title.clone(),
+            time: track
+                .line
                 .filter(|_| time)
-                .map(|line| line.text(now, playing.playing)),
-            progress: line.filter(|_| progress).map_or(0.0, |line| {
-                (line.position(now, playing.playing) / line.end) as f32
+                .map(|line| line.text(now, track.playing)),
+            progress: track.line.filter(|_| progress).map_or(0.0, |line| {
+                (line.position(now, track.playing) / line.end) as f32
             }),
-            cover: playing.cover.clone(),
-            style: settings.style,
-            art: settings.bar_art,
-            icon: state
-                .icons
-                .get(&Of::Player(playing.app_id.clone()))
+            cover: track
+                .picture
+                .as_ref()
+                .and_then(|key| state.pictures.get(key))
                 .cloned(),
-            playing: playing.playing,
-            spin: settings.bar_art_spin && (playing.music || settings.bar_art_spin_all),
-            hovered: here.on_media(),
+            style: track.style,
+            art: track.cover,
+            icon: track
+                .program
+                .as_ref()
+                .and_then(|name| state.icons.get(&Of::Player(name.clone())))
+                .cloned(),
+            sign: item
+                .widget()
+                .map_or(Icon::Music, |spec| Icon::Drawn(spec.icon)),
+            playing: track.playing,
+            spin: track.spins,
+            hovered: self.track_under(here) == Some(item),
             on: match here.hover {
-                Some(Hit::Previous) => Some(0),
-                Some(Hit::PlayPause) => Some(1),
-                Some(Hit::Next) => Some(2),
+                Some(Hit::Control(on, which)) if on == item => {
+                    Control::ALL.iter().position(|one| *one == which)
+                }
                 _ => None,
             },
-            dance: !settings.live_equalizer,
+            dance: track.bars != Some(Bars::Follow),
             places,
             radius: self.kit.painter.px(self.settings.radius()),
         })
     }
 
-    pub fn heights(&self, heights: [f32; BARS]) -> Result<()> {
-        self.media().map_or(Ok(()), |media| media.heights(heights))
+    pub fn heights(&self, item: Item, heights: [f32; BARS]) -> Result<()> {
+        let part = self.parts.iter().find(|part| part.item == item);
+        match part.map(|part| &part.view) {
+            Some(View::Track(track, _)) => track.heights(heights),
+            _ => Ok(()),
+        }
     }
 
     pub fn wind(&mut self) -> Result<()> {
         for part in &mut self.parts {
-            if let View::Media(media) = &mut part.view {
-                media.wind(&self.kit)?;
+            if let View::Track(track, _) = &mut part.view {
+                track.wind(&self.kit)?;
             }
         }
         Ok(())
@@ -1391,6 +1609,15 @@ impl Bar {
     }
 }
 
+/// Which windows have a place, in the order of those.
+fn shown_windows(tabs: &tabs::Tabs, places: &TabPlaces) -> Vec<usize> {
+    let slots = places.windows.len() + usize::from(places.more.is_some());
+    let focused = tabs.windows.iter().position(|window| window.focused);
+    let mut shown = tabs::shown(tabs.windows.len(), focused, slots);
+    shown.truncate(places.windows.len());
+    shown
+}
+
 /// The same places in screen pixels.
 fn scaled(places: Places, scale: f32) -> Places {
     let whole = |span: Span| {
@@ -1416,52 +1643,73 @@ fn scaled(places: Places, scale: f32) -> Places {
                 ..placed
             })
             .collect(),
-        workspaces: places.workspaces.into_iter().map(whole).collect(),
+        tabs: places
+            .tabs
+            .into_iter()
+            .map(|(item, of)| {
+                let all = |spans: Vec<Span>| spans.into_iter().map(whole).collect();
+                let of = TabPlaces {
+                    tabs: all(of.tabs),
+                    map: of.map.map(whole),
+                    notes: of.notes.into_iter().map(|note| note.map(whole)).collect(),
+                    words: of.words,
+                    windows: all(of.windows),
+                    more: of.more.map(whole),
+                };
+                (item, of)
+            })
+            .collect(),
         rem: places.rem * scale,
-        beside: Beside {
-            layout: places.beside.layout.map(whole),
-            through: places.beside.through.map(whole),
-            paused: places.beside.paused.map(whole),
-            modes: places.beside.modes.into_iter().map(whole).collect(),
-            windows: places.beside.windows.into_iter().map(whole).collect(),
-            more: places.beside.more.map(whole),
-        },
-        clock: ClockPlaces {
-            text: whole(places.clock.text),
-            date: places.clock.date,
-            dots: places.clock.dots.into_iter().map(whole).collect(),
-            signs: places.clock.signs.map(whole),
-            pill: places.clock.pill.map(whole),
-        },
-        tray: TrayPlaces {
-            pins: places.tray.pins.into_iter().map(whole).collect(),
-            more: places.tray.more.map(whole),
-        },
+        lines: places
+            .lines
+            .into_iter()
+            .map(|(item, of)| {
+                let of = LinePlaces {
+                    text: whole(of.text),
+                    long: of.long,
+                    dots: of.dots.into_iter().map(whole).collect(),
+                    signs: of.signs.map(whole),
+                    pill: of.pill.map(whole),
+                };
+                (item, of)
+            })
+            .collect(),
+        icons: places
+            .icons
+            .into_iter()
+            .map(|(item, of)| {
+                let pins = of.pins.into_iter().map(whole).collect();
+                (
+                    item,
+                    IconPlaces {
+                        pins,
+                        more: of.more.map(whole),
+                    },
+                )
+            })
+            .collect(),
         warning: places.warning.map(|(island, span)| (island, whole(span))),
-        media: places.media.map(|media| {
-            let parts = |parts: MediaParts| MediaParts {
-                controls: parts.controls.map(|control| control.map(whole)),
-                equalizer: parts.equalizer.map(whole),
-                icon: parts.icon.map(whole),
-                title: whole(parts.title),
-            };
-            MediaPlaces {
-                ends: media.ends,
-                joined: media.joined,
-                rest: parts(media.rest),
-                hovered: parts(media.hovered),
-                shell: media.shell.map(whole),
-                cover: whole(media.cover),
-            }
-        }),
-    }
-}
-
-/// Like `11:40 PM - Sat. 12/26/2026`.
-pub fn clock_text([time, date]: &[String; 2], with_date: bool) -> String {
-    if with_date {
-        format!("{time} - {date}")
-    } else {
-        time.clone()
+        joined: places.joined,
+        tracks: places
+            .tracks
+            .into_iter()
+            .map(|(item, track)| {
+                let parts = |parts: TrackParts| TrackParts {
+                    controls: parts.controls.map(|control| control.map(whole)),
+                    equalizer: parts.equalizer.map(whole),
+                    icon: parts.icon.map(whole),
+                    title: whole(parts.title),
+                };
+                let track = TrackPlaces {
+                    ends: track.ends,
+                    joined: track.joined,
+                    rest: parts(track.rest),
+                    hovered: parts(track.hovered),
+                    shell: track.shell.map(whole),
+                    cover: whole(track.cover),
+                };
+                (item, track)
+            })
+            .collect(),
     }
 }

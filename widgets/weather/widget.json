@@ -1,0 +1,25 @@
+{
+  "title": "Weather",
+  "flyout": "Weather",
+  "icon": [
+    ["arc", 6.6, 15.2, 3.8, 90, 264],
+    ["arc", 11.6, 11.9, 5.4, 185, 350],
+    ["arc", 17.4, 15, 4, -97, 90],
+    ["line", 6.6, 19, 17.4, 19],
+    ["arc", 18.3, 8, 2.2, 0, 360],
+    ["line", 18.3, 4.1, 18.3, 3.4],
+    ["line", 21.1, 5.2, 21.6, 4.7],
+    ["line", 22.2, 8, 22.9, 8]
+  ],
+  "after": "battery",
+  "onBar": true,
+  "abi": 1,
+  "permissions": ["internet"],
+  "options": {
+    "rows": [
+      { "text": "place", "label": "Place", "hint": "City or coordinates" },
+      { "toggle": "findByIp", "label": "Find it by IP address", "note": "Asks geojs.io where your address is, while no place is set" },
+      { "pick": "unit", "of": [["celsius", "Celsius"], ["fahrenheit", "Fahrenheit"]], "label": "Unit", "note": "Weather data by Open-Meteo.com" }
+    ]
+  }
+}

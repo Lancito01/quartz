@@ -1,5 +1,8 @@
 use quartz_core::{calendar::Day, clock::pattern, settings::Show};
-use std::time::Duration;
+use std::{
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
 use windows::Win32::{
     Foundation::{FILETIME, SYSTEMTIME},
     Globalization::{
@@ -88,6 +91,19 @@ fn date(at: &SYSTEMTIME) -> String {
             PCWSTR::null(),
         )
     })
+}
+
+static HOURS: Mutex<Show> = Mutex::new(Show::Auto);
+
+/// How `said` writes the time, which is as the clock of the bar is set.
+pub fn set_hours(use24h: Show) {
+    *HOURS.lock().unwrap_or_else(PoisonError::into_inner) = use24h;
+}
+
+/// `moment` for whoever doesn't have the settings.
+pub fn said(at: i64) -> String {
+    let use24h = *HOURS.lock().unwrap_or_else(PoisonError::into_inner);
+    moment(at, use24h)
 }
 
 /// A moment in seconds since 1970 as it's said in a sentence, by the clock here at that time: `at 6:40 PM` if it's today,

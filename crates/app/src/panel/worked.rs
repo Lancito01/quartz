@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::access::Access;
-use quartz_core::settings::Show;
 use windows::{
     System::DispatcherQueueController,
     UI::Composition::Compositor,
@@ -14,6 +13,100 @@ use windows::{
         UI::WindowsAndMessaging::{CreateWindowExW, WINDOW_EX_STYLE, WS_POPUP},
     },
 };
+
+fn workspaces() -> Item {
+    Item::named("workspaces").expect("it's built in")
+}
+
+fn clock() -> Item {
+    Item::named("clock").expect("it's built in")
+}
+
+fn media() -> Item {
+    Item::named("media").expect("it's built in")
+}
+
+fn volume() -> Item {
+    Item::named("volume").expect("it's built in")
+}
+
+fn network() -> Item {
+    Item::named("network").expect("it's built in")
+}
+
+/// The sections these tests were written with. Only they're counted, so that a new one fails none.
+fn known() -> [Item; 15] {
+    use quartz_core::settings::items::*;
+    let weather = Item::named("weather").expect("it's built in");
+    let keyboard = Item::named("keyboard").expect("it's built in");
+    let power = Item::named("power").expect("it's built in");
+    let limits = Item::named("limits").expect("it's built in");
+    let network = network();
+    let volume = volume();
+    let [cpu, memory, disk, battery] = meters();
+    let tray = Item::named("tray").expect("it's built in");
+    [
+        workspaces(),
+        clock(),
+        media(),
+        volume,
+        network,
+        cpu,
+        memory,
+        disk,
+        battery,
+        weather,
+        keyboard,
+        tray,
+        limits,
+        power,
+        Gear,
+    ]
+}
+
+fn meters() -> [Item; 4] {
+    ["cpu", "memory", "disk", "battery"].map(|name| Item::named(name).expect("it's built in"))
+}
+
+fn named(name: &str) -> Item {
+    Item::named(name).expect("it's built in")
+}
+
+/// The settings with every other section switched off and first of all. The map is then as these tests know it, and
+/// the box of hidden ones has `others()` more before theirs.
+fn others() -> impl Iterator<Item = Item> {
+    Item::all()
+        .iter()
+        .copied()
+        .filter(|item| !known().contains(item))
+}
+
+fn as_known(text: &str) -> String {
+    let others = others();
+    let others: Vec<_> = others.map(|item| serde_json::json!(item)).collect();
+    let mut file: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+    if file.is_null() {
+        file = serde_json::json!({});
+    }
+    for name in &others {
+        let there = &mut file["sections"][name.as_str().unwrap()];
+        if there.is_null() {
+            *there = false.into();
+        }
+    }
+    if file["arrangement"].is_null() {
+        let groups = Settings::default().arrangement.groups();
+        let mut groups = serde_json::json!(groups);
+        for group in groups.as_array_mut().unwrap() {
+            let group = group.as_array_mut().unwrap();
+            group.retain(|name| !others.contains(name));
+        }
+        let first = &mut groups.as_array_mut().unwrap()[0];
+        first.as_array_mut().unwrap().splice(0..0, others.clone());
+        file["arrangement"] = serde_json::json!({"left": null, "middle": groups, "right": null});
+    }
+    file.to_string()
+}
 
 /// The window, and the settings it asks to change, which it's shown as by the program.
 struct Worked {
@@ -104,13 +197,15 @@ impl Worked {
         let map = self.panel.page.map.as_ref();
         assert!(map.is_none_or(|map| map.groups().len() == groups.len()));
         let sides = arrangement.sides();
-        sides.map(|side| groups[side].iter().map(Vec::len).collect())
+        let known = |group: &Vec<Item>| group.iter().filter(|item| known().contains(item)).count();
+        sides.map(|side| groups[side].iter().map(known).collect())
     }
 
     /// The parts on the picture of the bar, as they're drawn.
     fn bar(&self) -> Vec<Item> {
         let map = self.panel.page.map.as_ref().unwrap();
-        map.parts().into_iter().map(|(item, _)| item).collect()
+        let all = map.parts().into_iter().map(|(item, _)| item);
+        all.filter(|item| known().contains(item)).collect()
     }
 
     /// Takes something to another place, and lets go of it there.
@@ -148,7 +243,7 @@ impl Worked {
 }
 
 fn shown(text: &str, base: &Shown) -> Shown {
-    let settings = Settings::read(text).0;
+    let settings = Settings::read(&as_known(text)).0;
     Shown {
         places: Tiling::default().places(&[]),
         tiling: settings.tiling.clone(),
@@ -206,13 +301,13 @@ fn groups_can_be_arranged_by_keyboard() {
     let mut press = |key, held: &str| {
         worked.press(key, held);
         let picked = worked.panel.picked;
-        (worked.sizes(), (picked, PAGES[worked.panel.index].id))
+        (worked.sizes(), (picked, pages()[worked.panel.index].id))
     };
     press(VK_TAB, "ctrl");
     press(VK_TAB, "");
     // On the map: another part of the bar, which goes to the next group and back.
     press(VK_TAB, "");
-    assert_eq!(press(VK_LEFT, "").1, (Item::Clock, "sections"));
+    assert_eq!(press(VK_LEFT, "").1, (clock(), "sections"));
     press(VK_RIGHT, "");
     // Past the end of its group it gets one of its own, and then it's at the start of the next.
     let own = sizes([&[], &[1, 1, 1, 12], &[]]);
@@ -236,7 +331,7 @@ fn groups_can_be_arranged_by_keyboard() {
     for _ in 0..30 {
         press(VK_LEFT, "");
     }
-    assert_eq!(press(VK_RIGHT, "").1.0, Item::Clock);
+    assert_eq!(press(VK_RIGHT, "").1.0, clock());
     assert_eq!(press(VK_RIGHT, "ctrl").0, sizes([&[], &[1, 13], &[1]]));
     let said = |id: &str| {
         let spoken = worked.panel.spoken().into_iter();
@@ -273,7 +368,7 @@ fn groups_can_be_arranged_by_keyboard() {
     }
     assert_eq!(moved(Input::Up, 150).0, ["arrangement"]);
     let there = worked.settings().arrangement.groups();
-    assert_eq!(there[2][0], Item::Volume);
+    assert_eq!(there[2][0], volume());
 }
 
 /// A part that's dropped between two groups, or beside the outer one, gets a group of its own, and one that nothing is left
@@ -297,7 +392,7 @@ fn groups_come_and_go_as_parts_are_dragged() {
         still += usize::from(started() == before);
         let held = worked.panel.page.map.as_ref().unwrap().part_held();
         if let Some((item, (left, top))) = held {
-            assert_eq!(item, Item::Cpu);
+            assert_eq!(item, named("cpu"));
             let away = (left - (x - grab.0) as f32).abs();
             // The top is from the start of the page.
             assert!(away <= 1.0 && top > 0.0, "{left} at {x}");
@@ -309,7 +404,7 @@ fn groups_come_and_go_as_parts_are_dragged() {
         ["arrangement"]
     );
     assert_eq!(worked.sizes(), [vec![], vec![1, 1, 2, 11], vec![]]);
-    assert_eq!(worked.settings().arrangement.groups()[1], [Item::Cpu]);
+    assert_eq!(worked.settings().arrangement.groups()[1], [named("cpu")]);
     assert!(
         worked
             .panel
@@ -324,9 +419,10 @@ fn groups_come_and_go_as_parts_are_dragged() {
     let [x, y, ..] = worked.place("arrangement=group 1");
     worked.drag("arrangement=memory", (x - 8, y + 20));
     assert_eq!(worked.sizes(), [vec![], vec![1, 1, 1, 2, 10], vec![]]);
-    assert_eq!(worked.settings().arrangement.groups()[0], [Item::Memory]);
+    assert_eq!(worked.settings().arrangement.groups()[0], [named("memory")]);
     // Onto another, and its own is gone.
-    let onto = worked.middle("arrangement=volume");
+    // Well inside its group, as the parts are the smaller the more sections there are.
+    let onto = worked.middle("arrangement=battery");
     worked.drag("arrangement=memory", onto);
     assert_eq!(worked.sizes(), [vec![], vec![1, 1, 2, 11], vec![]]);
 }
@@ -377,7 +473,7 @@ fn the_clock_and_the_music_are_joined_with_the_right_button() {
     assert!(right(&mut worked, "arrangement=clock").is_empty() && said(&worked).is_none());
     let onto = worked.middle("arrangement=clock");
     assert_eq!(worked.drag("arrangement=media", onto), ["arrangement"]);
-    assert!(worked.settings().can_join());
+    assert!(!worked.settings().pairs().is_empty());
     assert!(
         said(&worked)
             .unwrap()
@@ -385,9 +481,9 @@ fn the_clock_and_the_music_are_joined_with_the_right_button() {
     );
     for on in [true, false] {
         for name in ["arrangement=clock", "arrangement=media"] {
-            if worked.settings().media.join_clock != on {
+            if worked.settings().joined().is_some() != on {
                 assert_eq!(right(&mut worked, name), ["media.joinClock"]);
-                assert_eq!(worked.settings().media.join_clock, on);
+                assert_eq!(worked.settings().joined().is_some(), on);
             }
         }
     }
@@ -401,7 +497,7 @@ fn the_clock_and_the_music_are_joined_with_the_right_button() {
 /// Joined they have a pill behind them, and go everywhere together by either of them, until they're separated.
 #[test]
 fn a_joined_clock_and_music_are_dragged_as_one() {
-    use Item::{Clock, Media, Volume, Workspaces};
+    let media = media();
     let mut worked = Worked::new(
         r#"{"media":{"joinClock":true},"arrangement":{"left":null,"middle":[["workspaces","clock","media","volume"]],"right":[["network","cpu","memory","disk","battery","weather","keyboard","tray","limits","power","gear"]]}}"#,
         Shown::default(),
@@ -416,8 +512,8 @@ fn a_joined_clock_and_music_are_dragged_as_one() {
             let parts = map.parts();
             parts.iter().find(|part| part.0 == item).unwrap().1
         };
-        assert!((x - of(Clock).min(of(Media))).abs() < 1.0);
-        let apart = (of(Clock) - of(Media)).abs();
+        assert!((x - of(clock()).min(of(media))).abs() < 1.0);
+        let apart = (of(clock()) - of(media)).abs();
         assert!(
             width > apart * 1.5 && width < apart * 3.0,
             "{width} {apart}"
@@ -428,12 +524,12 @@ fn a_joined_clock_and_music_are_dragged_as_one() {
         (
             "arrangement=media",
             "arrangement=workspaces",
-            [Clock, Media, Workspaces, Volume],
+            [clock(), media, workspaces(), volume()],
         ),
         (
             "arrangement=clock",
             "arrangement=volume",
-            [Workspaces, Volume, Clock, Media],
+            [workspaces(), volume(), clock(), media],
         ),
     ] {
         let [x, y, width, height] = worked.place(onto);
@@ -441,7 +537,7 @@ fn a_joined_clock_and_music_are_dragged_as_one() {
         let grabbed = worked.middle(name).0;
         let pair =
             (worked.middle("arrangement=clock").0 + worked.middle("arrangement=media").0) / 2;
-        let edge = if order[0] == Clock {
+        let edge = if order[0] == clock() {
             x - 1
         } else {
             x + width + 1
@@ -476,16 +572,16 @@ fn a_joined_clock_and_music_are_dragged_as_one() {
     fits(&worked);
     // A click still picks the one that's under it.
     worked.click("arrangement=clock");
-    assert_eq!(worked.panel.picked, Clock);
+    assert_eq!(worked.panel.picked, clock());
     worked.click("arrangement=media");
-    assert_eq!(worked.panel.picked, Media);
+    assert_eq!(worked.panel.picked, media);
     // Separated they go alone.
     let (x, y) = worked.middle("arrangement=media");
     assert_eq!(worked.input(Input::Right(x, y)), ["media.joinClock"]);
     assert!(pill(&worked).is_none());
     let [x, y, _, height] = worked.place("arrangement=workspaces");
     worked.drag("arrangement=media", (x - 1, y + height / 2));
-    assert!(!worked.settings().can_join());
+    assert!(worked.settings().pairs().is_empty());
 }
 
 /// While a colour is dragged the setting follows, and the window itself is made again just once, when it's let go.
@@ -571,8 +667,8 @@ fn the_other_side_of_a_theme_has_colours_of_its_own() {
 fn hiding_the_settings_button_is_asked_about() {
     let mut worked = Worked::new("", Shown::default());
     worked.panel.turn_to("sections").unwrap();
-    worked.click("arrangement=gear");
-    assert_eq!(worked.click("sections.gear=false"), [""; 0]);
+    let into = worked.middle("hidden.sections");
+    assert!(worked.drag("arrangement=gear", into).is_empty());
     let said = |worked: &Worked| {
         let spoken = worked.panel.spoken().into_iter();
         spoken
@@ -583,7 +679,7 @@ fn hiding_the_settings_button_is_asked_about() {
     assert!(said(&worked).contains("right-clicking anywhere on the bar"));
     assert_eq!(worked.click("question=keep"), [""; 0]);
     assert!(!worked.settings().is_hidden(Item::Gear));
-    worked.click("sections.gear=false");
+    worked.drag("arrangement=gear", into);
     assert_eq!(worked.click("question=hide"), ["sections.gear"]);
     assert!(worked.settings().is_hidden(Item::Gear));
 }
@@ -593,10 +689,21 @@ fn hiding_the_settings_button_is_asked_about() {
 fn parts_are_hidden_and_shown() {
     let mut worked = Worked::new(r#"{"sections":{"network":true}}"#, Shown::default());
     worked.panel.turn_to("sections").unwrap();
-    let there = |worked: &Worked| (worked.bar(), worked.settings().in_the_box());
+    let there = |worked: &Worked| {
+        let mut hidden = worked.settings().in_the_box();
+        hidden.retain(|item| known().contains(item));
+        (worked.bar(), hidden)
+    };
     let (bar, hidden) = there(&worked);
-    assert_eq!(hidden, [Item::Disk, Item::Keyboard, Item::Tray]);
-    assert!(bar.len() == 12 && !bar.contains(&Item::Disk) && !bar.contains(&Item::Tray));
+    assert_eq!(
+        hidden,
+        [
+            named("disk"),
+            Item::named("keyboard").unwrap(),
+            named("tray")
+        ]
+    );
+    assert!(bar.len() == 12 && !bar.contains(&named("disk")) && !bar.contains(&named("tray")));
 
     // Into the box, where it lights up on the way, and back to another place.
     let box_at = worked.middle("hidden.sections");
@@ -606,27 +713,34 @@ fn parts_are_hidden_and_shown() {
     );
     assert_eq!(
         there(&worked).1,
-        [Item::Network, Item::Disk, Item::Keyboard, Item::Tray]
+        [
+            network(),
+            named("disk"),
+            Item::named("keyboard").unwrap(),
+            named("tray")
+        ]
     );
-    assert!(!worked.bar().contains(&Item::Network));
+    assert!(!worked.bar().contains(&network()));
     let [x, y, ..] = worked.place("arrangement=clock");
     let changed = worked.drag("hidden.sections=network", (x - 3, y + 9));
     assert_eq!(changed, ["arrangement", "sections.network"]);
     let bar = worked.bar();
-    let clock = bar.iter().position(|item| *item == Item::Clock).unwrap();
-    assert_eq!(bar[clock - 1], Item::Network, "{bar:?}");
-    assert_eq!(form::value(worked.settings(), "sections.network"), "auto");
+    let at = bar.iter().position(|item| *item == clock()).unwrap();
+    assert_eq!(bar[at - 1], network(), "{bar:?}");
+    assert_eq!(form::value(worked.settings(), "sections.network"), true);
     // The others kept their places, hidden or not.
     let mut order = worked.settings().arrangement.groups().concat();
     let mut before = Settings::default().arrangement.groups().concat();
-    order.retain(|item| *item != Item::Network);
-    before.retain(|item| *item != Item::Network);
+    order.retain(|item| known().contains(item));
+    before.retain(|item| known().contains(item));
+    order.retain(|item| *item != network());
+    before.retain(|item| *item != network());
     assert_eq!(order, before);
     // Something else that changes meanwhile waits until it's let go.
     let (x, y) = worked.middle("arrangement=power");
     worked.input(Input::Down(x, y));
     worked.input(Input::Move(x - 60, y));
-    worked.base.idle = vec![(Item::Battery, "this PC has none".into())];
+    worked.base.idle = vec![(named("battery"), "this PC has none".into())];
     let shown = worked.panel.shown.clone();
     let new = Shown {
         idle: worked.base.idle.clone(),
@@ -640,11 +754,18 @@ fn parts_are_hidden_and_shown() {
     // Dropped anywhere else it stays hidden, and the clock can't be.
     assert!(worked.drag("hidden.sections=disk", (300, 600)).is_empty());
     assert!(worked.drag("arrangement=clock", box_at).is_empty());
-    assert_eq!(there(&worked).1, [Item::Disk, Item::Keyboard, Item::Tray]);
+    assert_eq!(
+        there(&worked).1,
+        [
+            named("disk"),
+            Item::named("keyboard").unwrap(),
+            named("tray")
+        ]
+    );
     // A click shows the settings of one, also in the box.
     worked.click("hidden.sections=disk");
-    assert_eq!(worked.panel.picked, Item::Disk);
-    worked.place("sections.disk=auto");
+    assert_eq!(worked.panel.picked, named("disk"));
+    worked.place("disk.mountPoint");
 
     // By keys: the last one of the bar goes, and comes back from the box.
     worked.click("arrangement=power");
@@ -652,16 +773,32 @@ fn parts_are_hidden_and_shown() {
     worked.press(VK_TAB, "");
     assert_eq!(worked.press(VK_DELETE, ""), ["sections.power"]);
     worked.press(VK_TAB, "");
-    assert_eq!(worked.panel.picked, Item::Power);
-    assert_eq!(worked.panel.focus, Some(Target::Option(1, 3)));
+    let power = Item::named("power").unwrap();
+    assert_eq!(worked.panel.picked, power);
+    assert_eq!(
+        worked.panel.focus,
+        Some(Target::Option(1, 3 + others().count()))
+    );
     assert_eq!(worked.press(VK_RETURN, ""), ["sections.power"]);
-    assert_eq!(worked.bar()[10..], [Item::Power, Item::Gear]);
+    let back = |pair: &[Item]| pair == [power, Item::Gear];
+    assert!(worked.bar().windows(2).any(back));
     // The next one before it has the focus then.
-    assert_eq!(worked.panel.focus, Some(Target::Option(1, 2)));
+    assert_eq!(
+        worked.panel.focus,
+        Some(Target::Option(1, 2 + others().count()))
+    );
     worked.press(VK_LEFT, "");
-    assert_eq!(worked.panel.picked, Item::Keyboard);
+    assert_eq!(worked.panel.picked, Item::named("keyboard").unwrap());
 
     // By a screen reader, until there's none, which it says.
+    // The others come first, to leave the box as it was when this was written.
+    for item in others() {
+        let name = serde_json::json!(item);
+        let path = format!("sections.{}", name.as_str().unwrap()).leak();
+        worked.text = Settings::edit(&worked.text, path, true.into()).unwrap();
+        worked.show(&worked.text.clone());
+    }
+    worked.panel.focus = Some(Target::Option(1, 1));
     for item in ["disk", "keyboard", "tray"] {
         let id = format!("hidden.sections={item}");
         let spoken = worked.panel.spoken();
@@ -675,7 +812,7 @@ fn parts_are_hidden_and_shown() {
             assert_eq!(worked.input(yes), ["sections.tray"]);
         }
     }
-    assert!(there(&worked).1.is_empty() && worked.bar().len() == Item::ALL.len());
+    assert!(there(&worked).1.is_empty() && worked.bar().len() == known().len());
     assert!(matches!(worked.panel.focus, Some(Target::Row(0))));
     let [_, _, _, height] = worked.place("hidden.sections");
     assert!(height >= 36);
@@ -687,7 +824,7 @@ fn hiding_the_workspaces_is_asked_first() {
     let mut worked = Worked::new(r#"{"keys":{"clickThrough":"F9"}}"#, Shown::default());
     worked.panel.turn_to("sections").unwrap();
     let asked = |worked: &Worked| worked.panel.report()["question"].is_string();
-    let hidden = |worked: &Worked| worked.settings().is_hidden(Item::Workspaces);
+    let hidden = |worked: &Worked| worked.settings().is_hidden(workspaces());
     let into = worked.middle("hidden.sections");
     let part = "arrangement=workspaces";
     let press = |id: &str| Input::Wish(id.into(), Wish::Press);
@@ -748,21 +885,18 @@ fn hiding_the_workspaces_is_asked_first() {
         worked.input(press("hidden.sections=workspaces")),
         ["sections.workspaces"]
     );
-    assert_eq!(worked.settings().sections.workspaces, Show::Always);
+    assert!(worked.settings().sections.of_widget("workspaces"));
 
-    // By the setting, and by a key on the map.
+    // By a key on the map.
     worked.click(part);
-    assert!(worked.click("sections.workspaces=false").is_empty() && asked(&worked));
+    worked.press(VK_TAB, "");
+    worked.press(VK_TAB, "");
+    assert!(worked.press(VK_DELETE, "").is_empty() && asked(&worked));
     worked.press(VK_LEFT, "");
     assert_eq!(worked.press(VK_SPACE, ""), ["sections.workspaces"]);
     assert!(hidden(&worked));
     // What's hidden already isn't asked about again.
     assert!(worked.press(VK_ESCAPE, "").is_empty() && !asked(&worked));
-    worked.show("");
-    worked.click(part);
-    worked.press(VK_TAB, "");
-    worked.press(VK_TAB, "");
-    assert!(worked.press(VK_DELETE, "").is_empty() && asked(&worked));
 }
 
 /// However the tray is turned on, it's asked first what that takes over. Turning it off never asks.
@@ -771,7 +905,7 @@ fn showing_the_tray_is_asked_first() {
     let mut worked = Worked::new("", Shown::default());
     worked.panel.turn_to("sections").unwrap();
     let asked = |worked: &Worked| worked.panel.report()["question"].clone();
-    let hidden = |worked: &Worked| worked.settings().is_hidden(Item::Tray);
+    let hidden = |worked: &Worked| worked.settings().is_hidden(Item::named("tray").unwrap());
     // Dragged out of the box, where it goes back to meanwhile.
     let to = worked.middle("arrangement=clock");
     assert!(worked.drag("hidden.sections=tray", to).is_empty());
@@ -793,15 +927,11 @@ fn showing_the_tray_is_asked_first() {
         ["arrangement", "sections.tray"]
     );
     assert!(!hidden(&worked) && asked(&worked).is_null());
-    assert!(worked.bar().contains(&Item::Tray));
-    // On already, so another way of showing isn't asked about, and neither is off.
-    worked.click("arrangement=tray");
-    assert_eq!(worked.click("sections.tray=true"), ["sections.tray"]);
-    assert_eq!(worked.click("sections.tray=false"), ["sections.tray"]);
+    assert!(worked.bar().contains(&Item::named("tray").unwrap()));
+    // Off again it isn't asked about.
+    let into = worked.middle("hidden.sections");
+    assert_eq!(worked.drag("arrangement=tray", into), ["sections.tray"]);
     assert!(hidden(&worked) && asked(&worked).is_null());
-    // By its setting.
-    assert!(worked.click("sections.tray=auto").is_empty() && asked(&worked).is_string());
-    worked.press(VK_ESCAPE, "");
     // One that can't work says why, and isn't even asked about.
     worked.base.hints = vec![Hint {
         path: "sections.tray",
@@ -809,12 +939,11 @@ fn showing_the_tray_is_asked_first() {
         off: true,
     }];
     worked.show("");
-    worked.click("hidden.sections=tray");
-    assert!(worked.click("sections.tray=auto").is_empty() && asked(&worked).is_null());
+    assert!(worked.drag("hidden.sections=tray", to).is_empty() && asked(&worked).is_null());
 
     // Starting with Windows isn't in the file, and shows what Windows says.
     worked.panel.turn_to("config").unwrap();
-    let groups = PAGES.iter().flat_map(|page| page.groups);
+    let groups = pages().iter().flat_map(|page| page.groups);
     let mut rows = groups.flat_map(|group| group.rows);
     let row = rows.find(|row| row.path == form::STARTUP).unwrap();
     let value = |worked: &Worked| worked.panel.shown.value(row);
@@ -840,7 +969,7 @@ fn what_cannot_be_used_says_why() {
     };
     let base = Shown {
         hints: vec![hint(true)],
-        idle: vec![(Item::Battery, "this PC has none".into())],
+        idle: vec![(named("battery"), "this PC has none".into())],
         ..Shown::default()
     };
     let mut worked = Worked::new(r#"{"autoTiling":true}"#, base);
@@ -890,5 +1019,5 @@ fn what_cannot_be_used_says_why() {
     let (x, y) = worked.middle("arrangement=battery");
     worked.input(Input::Move(x, y));
     assert_eq!(said(&worked).unwrap(), "Battery: this PC has none");
-    assert!(worked.bar().contains(&Item::Battery));
+    assert!(worked.bar().contains(&named("battery")));
 }

@@ -1,4 +1,4 @@
-//! The settings window. It's built from `form::PAGES`, exists only while it's open, and never changes a setting itself: it
+//! The settings window. It's built from `form::pages()`, exists only while it's open, and never changes a setting itself: it
 //! asks for it, and shows what became of it like everything else does.
 
 mod drag;
@@ -28,7 +28,7 @@ pub use hint::Hint;
 use quartz_core::{
     color::{NOTICE, NOTICE_QUIET, Rgb},
     field::{self, Field},
-    form::{self, Action, Control, PAGES},
+    form::{self, Action, Control, pages},
     keys::{Combo, Recorded, Shortcut, record},
     panel::{
         DOCK, HEADER, HEIGHT, Held, INSET, KEY, KEY_CLEAR, Layout, Rect, RowPlace, SMALL, TAB_GAP,
@@ -37,7 +37,6 @@ use quartz_core::{
     presets::{PALETTES, PRESETS, Palette, Theme},
     settings::{Animations, Arrangement, Backdrop, Edge, Item, Settings, Skin},
     tiling::{Layout as Way, Named, Options, Tiling, layouts::Size},
-    weather::Sky,
 };
 use quartz_gfx::{
     color, effects,
@@ -111,8 +110,8 @@ pub struct Shown {
     pub keys: Vec<(Shortcut, String)>,
     /// What to say under a line of text, by its path: what came of it, and whether that's something wrong.
     pub lines: Vec<(&'static str, (String, bool))>,
-    /// Whether Claude Code's status line is ours, and what went wrong with changing that.
-    pub claude_code: bool,
+    /// What's on the buttons of widgets, if not as their files say.
+    pub buttons: Vec<(Action, &'static str)>,
     /// What can have a layout of its own, and which of them shows.
     pub places: Vec<Named>,
     pub place: usize,
@@ -362,7 +361,7 @@ pub struct Panel {
     ring: Option<(ContainerVisual, SpriteVisual)>,
     /// What's said, about which place, in a window of its own.
     tip: Option<((String, Rect), Option<Tip>)>,
-    /// The clock and the media section were just put beside each other, so it's said what can be done with them.
+    /// Two that can be one piece were just put beside each other, so it's said what can be done with them.
     offers_join: bool,
 }
 
@@ -374,21 +373,10 @@ impl Drop for Panel {
 
 pub fn item_icon(item: Item) -> Icon {
     match item {
-        Item::Workspaces => Icon::Workspaces,
-        Item::Clock => Icon::Clock,
-        Item::Media => Icon::Music,
-        Item::Volume => Icon::Volume(2),
-        Item::Network => Icon::Wireless,
-        Item::Cpu => Icon::Processor,
-        Item::Memory => Icon::Memory,
-        Item::Disk => Icon::Disk,
-        Item::Battery => Icon::Battery,
-        Item::Weather => Icon::Weather(Sky::Cloudy, true),
-        Item::Keyboard => Icon::Keyboard,
-        Item::Tray => Icon::Tray,
-        Item::Limits => Icon::Gauge,
-        Item::Power => Icon::Power,
         Item::Gear => Icon::Gear,
+        _ => item
+            .widget()
+            .map_or(Icon::Window, |spec| Icon::Drawn(spec.icon)),
     }
 }
 
@@ -400,7 +388,10 @@ fn is_notice(row: &form::Row) -> bool {
 /// What's on a button, which can be about how things are.
 fn button_text(action: Action, text: &'static str, shown: &Shown) -> &'static str {
     match action {
-        Action::ClaudeCode if !shown.claude_code => "Connect",
+        Action::Widget(..) => {
+            let said = shown.buttons.iter().find(|one| one.0 == action);
+            said.map_or(text, |one| one.1)
+        }
         Action::Update if shown.updating => "Wait…",
         _ => text,
     }
@@ -696,7 +687,7 @@ impl Builder<'_> {
         // Which sides it has.
         let sides = [
             Icon::Moon,
-            Icon::Weather(quartz_core::weather::Sky::Clear, true),
+            Icon::Weather(quartz_core::widget::Sky::Clear, true),
         ];
         let there = sides
             .into_iter()
@@ -748,7 +739,13 @@ impl Panel {
         let everything = compositor.CreateContainerVisual()?;
         target.SetRoot(&everything)?;
         let tall = tall as f32 / scale;
-        let picked = Item::Media;
+        // One that can be one piece with another at first, as there's more to set of that.
+        let joins = |item: &&Item| item.widget().is_some_and(|spec| spec.joins.is_some());
+        let picked = Item::all()
+            .iter()
+            .find(joins)
+            .copied()
+            .unwrap_or(Item::Gear);
         let (frame, page) = open(&mover, &painter, &shown, (0, picked), 0.0, tall)?;
         everything.Children()?.InsertAtTop(&frame.root)?;
         Ok(Self {
@@ -892,6 +889,11 @@ impl Panel {
         }
     }
 
+    /// Other widgets are there, so the rows may be others.
+    pub fn other_widgets(&mut self) {
+        self.stale = true;
+    }
+
     pub fn update(&mut self, shown: Shown) -> Result<()> {
         let mut shown = shown.at(self.shown.place_id());
         shown.keep(&self.shown);
@@ -906,8 +908,9 @@ impl Panel {
     fn follow_shown(&mut self, shown: Shown) -> Result<()> {
         let before = std::mem::replace(&mut self.shown, shown);
         self.mover.animate = self.shown.settings.performance.animations != Animations::None;
-        let can_join = self.shown.settings.can_join() && !self.shown.settings.media.join_clock;
-        let new = can_join && !before.settings.can_join() && self.place_of(Control::Map).is_some();
+        let can_join = self.shown.settings.unjoined().is_some();
+        let new =
+            can_join && before.settings.pairs().is_empty() && self.place_of(Control::Map).is_some();
         self.offers_join = can_join && (self.offers_join || new);
         let looks = |shown: &Shown| {
             let s = &shown.settings;
@@ -924,7 +927,7 @@ impl Panel {
         self.frame.ground.SetColor(self.shown.ground())?;
         self.stale |= before.settings.theme.colors != self.shown.settings.theme.colors;
         let rows = |s: &Settings| {
-            PAGES[self.index]
+            pages()[self.index]
                 .groups
                 .iter()
                 .flat_map(|g| g.rows)
@@ -941,7 +944,7 @@ impl Panel {
         if rows(&before.settings) != rows(&self.shown.settings)
             || before.hard() != self.shown.hard()
             || (&before.monitors, &before.drives) != (&self.shown.monitors, &self.shown.drives)
-            || before.claude_code != self.shown.claude_code
+            || before.buttons != self.shown.buttons
             || before.hints != self.shown.hints
             || before.settings.hidden() != self.shown.settings.hidden()
             || (&before.update, before.updating) != (&self.shown.update, self.shown.updating)
@@ -1277,7 +1280,7 @@ impl Panel {
     }
 
     pub fn turn_to(&mut self, id: &str) -> Result<()> {
-        match form::PAGES.iter().position(|page| page.id == id) {
+        match form::pages().iter().position(|page| page.id == id) {
             Some(index) => self.show_page(index),
             None => Ok(()),
         }
@@ -1387,7 +1390,24 @@ impl Panel {
             .filter(|hover| self.slider(Some(*hover)).is_none() && self.drag.is_none())
             .filter(|hover| !self.is_greyed(*hover))
             .filter(|hover| !matches!(hover, Target::Option(row, _) if self.page.layout.rows[*row].row.control == Control::Field));
-        let glow = match hover.zip(hover.and_then(|target| self.page.layout.rect(target))) {
+        // A part on the map lights up as the circle it is.
+        let lit = |target: Target| {
+            let rect = self.page.layout.rect(target)?;
+            let Some((Held::Part(_), _)) = self.on_the_map(Some(target)) else {
+                return Some(rect);
+            };
+            let Target::Option(row, _) = target else {
+                return Some(rect);
+            };
+            let inset = quartz_core::panel::inset(&self.page.layout.rows[row].options);
+            Some(Rect::new(
+                rect.x + inset,
+                rect.y + inset,
+                rect.width - 2.0 * inset,
+                rect.height - 2.0 * inset,
+            ))
+        };
+        let glow = match hover.zip(hover.and_then(lit)) {
             Some((target, rect)) => {
                 let into = into(&target);
                 // A whole row is a lot to light up.
@@ -1639,11 +1659,10 @@ impl Panel {
                 let (x, y) = at(x, y);
                 self.offers_join = false;
                 let on = self.on_the_map(self.hit(x, y));
-                if let Some((Held::Part(Item::Clock | Item::Media), _)) = on
-                    && self.shown.settings.can_join()
+                if let Some((Held::Part(item), _)) = on
+                    && let Some(pair) = self.shown.settings.pair_of(item)
                 {
-                    let joined = self.shown.settings.media.join_clock;
-                    return Ok(Some(Ask::Set("media.joinClock", json!(!joined))));
+                    return Ok(Some(Ask::Set(pair.path, json!(!pair.on))));
                 }
             }
             Input::Right(..) => {}
@@ -1702,11 +1721,11 @@ impl Panel {
         if let Some(done) = self.map_key(key, combo) {
             return done;
         }
-        let page = |by: usize| (self.index + by) % PAGES.len();
+        let page = |by: usize| (self.index + by) % pages().len();
         match key {
             VK_ESCAPE => return Ok(Some(Ask::Close)),
             VK_Z if ctrl => return Ok(Some(Ask::Do(Action::Undo))),
-            VK_TAB if ctrl => self.show_page(page(if shift { PAGES.len() - 1 } else { 1 }))?,
+            VK_TAB if ctrl => self.show_page(page(if shift { pages().len() - 1 } else { 1 }))?,
             VK_TAB => {
                 let mut next = self.page.layout.step(self.focus, self.index, shift);
                 if let Target::Row(row) = next
@@ -1736,7 +1755,7 @@ impl Panel {
             }
             VK_SPACE | VK_RETURN => return Ok(self.focus.and_then(|focus| self.ask(focus, None))),
             VK_LEFT | VK_RIGHT if matches!(self.focus, Some(Target::Page(_))) => {
-                self.show_page(page(if key == VK_LEFT { PAGES.len() - 1 } else { 1 }))?;
+                self.show_page(page(if key == VK_LEFT { pages().len() - 1 } else { 1 }))?;
             }
             VK_LEFT | VK_RIGHT if self.on_field() => {
                 return Ok(self.field_key((if key == VK_LEFT { -1 } else { 1 }, 0)));
@@ -1810,7 +1829,7 @@ impl Panel {
             ])
         };
         let mut places = serde_json::Map::new();
-        for (tab, page) in self.page.layout.tabs.iter().zip(PAGES) {
+        for (tab, page) in self.page.layout.tabs.iter().zip(pages()) {
             places.insert(format!("page {}", page.id), rect(*tab, false));
         }
         places.insert("close".into(), rect(self.page.layout.close, false));
@@ -1823,7 +1842,10 @@ impl Panel {
             } else {
                 place.row.path
             };
-            places.insert(name.into(), rect(place.control, true));
+            // The first of two buttons of the same name keeps it.
+            places
+                .entry(name)
+                .or_insert_with(|| rect(place.control, true));
             for ((value, _), option) in offers(&place.row.control, &self.shown)
                 .iter()
                 .zip(&place.options)
@@ -1876,7 +1898,7 @@ impl Panel {
         let tip = self.tip.as_ref().and_then(|(_, tip)| tip.as_ref());
         let greyed = self.shown.hints.iter().filter(|hint| hint.off);
         let greyed: Vec<_> = greyed.map(|hint| hint.path).collect();
-        json!({"window": self.window.0 as isize, "drawn": drawn, "bar": bar, "groups": map.map(Map::groups), "pill": map.and_then(Map::pill), "tip": tip.map(|tip| &tip.text), "greyed": greyed, "hard": self.shown.hard(), "question": self.question_text(), "recording": recording, "keys": keys, "page": PAGES[self.index].id, "picked": self.picked, "place": self.shown.place_id(), "dragging": self.drag.as_ref().is_some_and(|drag| drag.over.is_some()), "problem": self.shown.problem, "scroll": scroll, "places": places})
+        json!({"window": self.window.0 as isize, "drawn": drawn, "bar": bar, "groups": map.map(Map::groups), "pill": map.and_then(Map::pill), "tip": tip.map(|tip| &tip.text), "greyed": greyed, "hard": self.shown.hard(), "question": self.question_text(), "recording": recording, "keys": keys, "page": pages()[self.index].id, "picked": self.picked, "place": self.shown.place_id(), "dragging": self.drag.as_ref().is_some_and(|drag| drag.over.is_some()), "problem": self.shown.problem, "scroll": scroll, "places": places})
     }
 }
 
@@ -2219,7 +2241,7 @@ fn open(
         Icon::File,
     ];
     let mut tabs = Vec::new();
-    for (number, page) in PAGES.iter().enumerate() {
+    for (number, page) in form::pages().iter().enumerate() {
         let tab = compositor.CreateContainerVisual()?;
         tab.SetOffset(Vector3 {
             X: 0.0,
@@ -2669,9 +2691,9 @@ mod tests {
 
     #[test]
     fn no_two_sections_have_the_same_icon() {
-        let icons: Vec<_> = Item::ALL.iter().map(|item| item_icon(*item)).collect();
+        let icons: Vec<_> = Item::all().iter().map(|item| item_icon(*item)).collect();
         for (number, icon) in icons.iter().enumerate() {
-            assert!(!icons[..number].contains(icon), "{:?}", Item::ALL[number]);
+            assert!(!icons[..number].contains(icon), "{:?}", Item::all()[number]);
         }
     }
 
@@ -2738,7 +2760,7 @@ mod tests {
                         "weather.place",
                         ("Portland, Maine, United States".into(), false),
                     )],
-                    claude_code: false,
+                    buttons: Vec::new(),
                     trouble: None,
                     fonts: std::rc::Rc::from([]),
                     mistakes: Vec::new(),
@@ -2746,7 +2768,10 @@ mod tests {
                     update: vec![("Quartz 0.1.999 is out. You have 0.1.100.".into(), false)],
                     updating: false,
                     hints: Vec::new(),
-                    idle: vec![(Item::Battery, "this PC has none".into())],
+                    idle: vec![(
+                        Item::named("battery").expect("it's built in"),
+                        "this PC has none".into(),
+                    )],
                     startup: true,
                     color: None,
                     hsl: [0.0; 3],
@@ -2763,9 +2788,9 @@ mod tests {
                     drives,
                 }
                 .at("monitor vertical");
-                let pages = (0..PAGES.len())
-                    .map(|index| (index, Item::Media))
-                    .chain(Item::ALL.iter().map(|item| (1, *item)));
+                let pages = (0..pages().len())
+                    .map(|index| (index, Item::named("media").unwrap()))
+                    .chain(Item::all().iter().map(|item| (1, *item)));
                 for at in pages {
                     let (_, page) = open(&mover, &painter, &shown, at, 1e6, HEIGHT).unwrap();
                     for place in &page.layout.rows {

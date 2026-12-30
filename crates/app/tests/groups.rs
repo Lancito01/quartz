@@ -302,7 +302,7 @@ fn groups_come_and_go_on_every_bar() {
                 let light =
                     |group: &Value| bar["lightness"][group.as_u64().unwrap() as usize].is_number();
                 count(bar) == ALL.len()
-                    && group_of(bar, "disk").is_some()
+                    && group_of(bar, "keyboard").is_some()
                     && shown.len() == bar["items"].as_array().unwrap().len()
                     && shown.iter().all(light)
             })

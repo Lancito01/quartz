@@ -12,6 +12,8 @@ struct Shared {
     asked: Vec<String>,
     /// What to answer to paths that start like this.
     answers: Vec<(String, u16, String)>,
+    /// How long before anything is answered.
+    held: std::time::Duration,
 }
 
 #[derive(Clone)]
@@ -43,7 +45,9 @@ impl Web {
                 let answer = shared.answers.iter().find(|a| path.starts_with(&a.0));
                 let (status, body) = answer.map_or((404, String::new()), |a| (a.1, a.2.clone()));
                 shared.asked.push(text);
+                let held = shared.held;
                 drop(shared);
+                std::thread::sleep(held);
                 _ = write!(
                     stream,
                     "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -59,6 +63,12 @@ impl Web {
         let mut shared = self.shared.lock().unwrap();
         shared.answers.retain(|answer| answer.0 != path);
         shared.answers.push((path.into(), status, body.into()));
+    }
+
+    /// From now on, answers come only after this long.
+    #[allow(dead_code)] // Not every test that has this server holds it.
+    pub fn hold(&self, held: std::time::Duration) {
+        self.shared.lock().unwrap().held = held;
     }
 
     pub fn asked(&self) -> Vec<String> {

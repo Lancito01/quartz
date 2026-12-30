@@ -1,0 +1,19 @@
+{
+  "title": "Network",
+  "flyout": "Network",
+  "icon": [
+    ["arc", 12, 19, 14, 225, 315],
+    ["arc", 12, 19, 9.3, 225, 315],
+    ["arc", 12, 19, 4.7, 225, 315],
+    ["line", 12, 19, 12.1, 19]
+  ],
+  "after": "volume",
+  "givesWay": "limits",
+  "onBar": true,
+  "options": {
+    "rows": [
+      { "pick": "units", "of": [["bytes", "Bytes"], ["bits", "Bits"]], "label": "Rates in" },
+      { "number": "dimBelow", "usual": 4, "min": 0, "max": 100, "limit": 1000000, "step": 1, "unit": "KiB/s", "label": "Dim below" }
+    ]
+  }
+}

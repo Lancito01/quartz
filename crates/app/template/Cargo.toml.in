@@ -1,0 +1,22 @@
+[package]
+name = "__NAME__"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+quartz-widget = __KIT__
+
+[build-dependencies]
+quartz-widget = __KIT__
+
+# Small, as it's loaded beside others.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+
+[workspace]

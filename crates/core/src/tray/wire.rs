@@ -155,34 +155,9 @@ pub fn asked_place(from: &[u8]) -> Option<(Owner, bool)> {
     Some((owner, size))
 }
 
-/// What someone does to an icon.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Click {
-    Left,
-    /// The second of two, after a `Left` for the first.
-    Double,
-    Right,
-    Middle,
-    /// The same by keyboard as the left button, and as the right one.
-    Key,
-    Menu,
-    /// The pointer has come.
-    Hover,
-}
+pub use crate::widget::Click;
 
 impl Click {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Left => "left",
-            Self::Double => "double",
-            Self::Right => "right",
-            Self::Middle => "middle",
-            Self::Key => "key",
-            Self::Menu => "menu",
-            Self::Hover => "hover",
-        }
-    }
-
     /// What to post to the window of the icon, as `wParam` and `lParam`, for it to do what it does in the real tray. `at` is on
     /// the screen, and `version` what the program said it goes by.
     pub fn posts(self, version: u32, id: u32, at: (i32, i32)) -> Vec<(usize, isize)> {

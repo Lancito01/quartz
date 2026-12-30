@@ -31,18 +31,22 @@ impl App {
 
     /// The workspace with the focus, by its id.
     pub(super) fn focused_workspace(&self) -> Option<String> {
-        tiling::current(&self.monitors).map(|(_, workspace)| workspace.id.clone())
+        tiling::current(&self.desk.monitors).map(|(_, workspace)| workspace.id.clone())
     }
 
     /// The one the bar of this monitor shows.
     pub(super) fn shown_workspace(&self, monitor: &str) -> Option<String> {
-        let strip = self.strips.iter().find(|s| s.screen.name == monitor)?;
-        strip.here.shown().map(|workspace| workspace.id.clone())
+        let (_, monitor) = self.desk.on(monitor)?;
+        let shown = monitor
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.is_displayed);
+        shown.map(|workspace| workspace.id.clone())
     }
 
     /// A workspace as a place to pick a layout for.
     fn place_of(&self, id: &str) -> Option<Place> {
-        let (on, workspace) = tiling::find(&self.monitors, id)?;
+        let (on, workspace) = tiling::find(&self.desk.monitors, id)?;
         let name = workspace.name.clone();
         Some(Place::Workspace { name, on })
     }
@@ -93,7 +97,7 @@ impl App {
     pub(super) fn tiling_sheet(&self, monitor: &str) -> Sheet {
         let rem = self.settings.theme.font_size;
         let shown = self.shown_workspace(monitor);
-        let found = shown.and_then(|id| tiling::find(&self.monitors, &id));
+        let found = shown.and_then(|id| tiling::find(&self.desk.monitors, &id));
         let Some((on, workspace)) = found else {
             return map::unreachable(rem);
         };
@@ -114,7 +118,7 @@ impl App {
                 width: if on.width > 0.0 { on.width } else { 1920.0 },
                 height: if on.height > 0.0 { on.height } else { 1080.0 },
             },
-            paused: self.state.paused,
+            paused: self.desk.paused,
             by_hand: self.glaze.is_by_hand(&workspace.id),
             own: self.settings.tiling.is_own(&place),
             dragged: self.master_dragged,
@@ -200,7 +204,7 @@ impl App {
     }
 
     pub(super) fn report_tiling(&self) -> Value {
-        let here = tiling::current(&self.monitors);
+        let here = tiling::current(&self.desk.monitors);
         let layout = here.and_then(|(_, workspace)| {
             let place = self.place_of(&workspace.id)?;
             Some(self.settings.tiling.at(&place).layout)

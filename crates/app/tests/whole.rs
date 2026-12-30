@@ -28,7 +28,7 @@ fn settings_window(bar: &Running) {
     let front = unsafe { GetForegroundWindow() };
     fs::write(bar.home.join("config.json"), r#"{"mine": 1}"#).unwrap();
     bar.until("the defaults", |s| {
-        s["skin"] == "solid" && s["style"] == "string"
+        s["skin"] == "solid" && s["workspaces"]["style"] == "string"
     });
     // On the monitor the pointer is on, and the focus stays where it was. Whoever uses this PC may be going to another
     // monitor just then, so it's asked for again until the pointer stayed on one.
@@ -112,15 +112,15 @@ fn settings_window(bar: &Running) {
     let picked = |item: &str| bar.until(item, |s| s["settings"]["picked"] == item);
     click("arrangement=clock");
     picked("clock");
-    let clock = bar.status()["clock"].as_str().unwrap().len();
+    let clock = bar.status()["clock"]["text"].as_str().unwrap().len();
     click("clock.fullDate=false");
     bar.until("the time alone", |s| {
-        s["clock"].as_str().unwrap().len() < clock
+        s["clock"]["text"].as_str().unwrap().len() < clock
     });
     click("arrangement=workspaces");
     picked("workspaces");
     click("workspaces.style=keys");
-    bar.until("keys", |s| s["style"] == "keys");
+    bar.until("keys", |s| s["workspaces"]["style"] == "keys");
 
     let undo = || {
         let steps = |s: &Value| s["undo"].as_i64().unwrap();
@@ -155,13 +155,28 @@ fn settings_window(bar: &Running) {
     // Sections come and go.
     click("arrangement=memory");
     picked("memory");
-    click("sections.memory=false");
+    let middle_of = |name: &str| {
+        let [x, y, width, height] = place(name);
+        (x + width / 2, y + height / 2)
+    };
+    let (from, to) = (
+        middle_of("arrangement=memory"),
+        middle_of("hidden.sections"),
+    );
+    post(WM_LBUTTONDOWN, 1, point(from.0, from.1));
+    for step in 1..=20 {
+        let at = |from: i32, to: i32| from + (to - from) * step / 20;
+        post(WM_MOUSEMOVE, 1, point(at(from.0, to.0), at(from.1, to.1)));
+    }
+    post(WM_LBUTTONUP, 0, point(to.0, to.1));
     bar.until("no memory", |s| {
-        !items(s).contains(&"memory".to_owned()) && !has(s, "memory.highUsage")
+        !items(s).contains(&"memory".to_owned()) && has(s, "hidden.sections=memory")
     });
-    click("sections.memory=true");
+    // Or the window would write over it.
+    saved("/sections/memory", false.into());
+    bar.set("sections.memory", "true");
     let status = bar.until("memory", |s| {
-        items(s).contains(&"memory".to_owned()) && s["load"]["memory"].as_i64().unwrap() > 0
+        items(s).contains(&"memory".to_owned()) && s["memory"]["percent"].as_i64().unwrap() > 0
     });
     // The clock is in a group of its own, at the right side, which had none.
     assert_eq!(status["islands"].as_array().unwrap().len(), 4);
@@ -214,10 +229,12 @@ fn settings_window(bar: &Running) {
     bar.until("config", |s| s["settings"]["page"] == "config");
     for (name, look) in [("the style", "string"), ("nothing more", "string")] {
         undo();
-        bar.until(name, |s| s["style"] == look);
+        bar.until(name, |s| s["workspaces"]["style"] == look);
     }
     // The second one brought the date back, and the next takes back the whole drag.
-    bar.until("the date", |s| s["clock"].as_str().unwrap().len() == clock);
+    bar.until("the date", |s| {
+        s["clock"]["text"].as_str().unwrap().len() == clock
+    });
     undo();
     // Before the file is looked at, and written from here, which the window would otherwise write over.
     bar.until("it saved", |s| s["saved"] == true);
@@ -290,8 +307,7 @@ fn starts_reacts_switches_and_stops() {
     let monitor = bar.status()["monitor"].as_str().unwrap().to_owned();
     glaze.send(&monitors(&monitor, &["1", "2", "web"], "2"));
     bar.until("the workspaces", |s| {
-        s["workspaces"].as_array().unwrap().len() == 3
-            && s["islands"].as_array().unwrap().len() == 3
+        s["tabs"].as_array().unwrap().len() == 3 && s["islands"].as_array().unwrap().len() == 3
     });
 
     if run_part("bar") {
@@ -437,7 +453,7 @@ fn clicks_and_looks(bar: &Running, glaze: &mut Client, monitor: &str) {
     assert_eq!(glaze.next(), "query monitors");
     glaze.send(&monitors(monitor, &["1", "3"], "3"));
     bar.until("other workspaces", |s| {
-        s["workspaces"].as_array().unwrap().len() == 2
+        s["tabs"].as_array().unwrap().len() == 2
     });
     for (command, value) in [("theme", "tau"), ("skin", "solid")] {
         assert!(bar.ask(&[command, value]).0);
@@ -590,7 +606,7 @@ fn follows_the_monitors() {
     let status = bar.until("both bars with their workspaces", |s| {
         let shown: Vec<_> = bars(s)
             .iter()
-            .map(|(name, bar)| (name.clone(), bar["workspaces"].as_array().unwrap().len()))
+            .map(|(name, bar)| (name.clone(), bar["tabs"].as_array().unwrap().len()))
             .collect();
         shown == [("A".to_owned(), 2), ("B".to_owned(), 3)] && has(&s["bars"][0], "volume")
     });
@@ -687,7 +703,7 @@ fn follows_the_monitors() {
     });
     assert!(inside(&status["bars"][0], left) && inside(&status["bars"][1], right));
     assert_eq!(status["bars"][0]["main"], true);
-    assert_eq!(status["bars"][0]["workspaces"].as_array().unwrap().len(), 3);
+    assert_eq!(status["bars"][0]["tabs"].as_array().unwrap().len(), 3);
 
     // One goes, then all, as they do while the PC sleeps, and then they're back.
     set(vec![screen("A", left, 1.0, true)]);
@@ -786,7 +802,7 @@ fn weather(bar: &Running, web: &Web) {
     send(WM_KEYDOWN, BACK);
     write("o");
     send(WM_KEYDOWN, ENTER);
-    let status = bar.until("the weather", |s| s["weather"] == "-4°C");
+    let status = bar.until("the weather", |s| s["weather"]["now"] == "-4°C");
     assert_eq!(line(&status)["text"], "oslo");
     assert_eq!(line(&status)["line"], "Oslo, Norway");
     assert!(has(&status["bars"][0], "weather"));
@@ -803,7 +819,7 @@ fn weather(bar: &Running, web: &Web) {
     let middle = LPARAM((y as isize) << 16 | x as isize);
     unsafe { PostMessageW(Some(bar.input()), WM_MBUTTONDOWN, WPARAM(0), middle).unwrap() };
     // Had both changed it, it would be what it was.
-    bar.until("Fahrenheit", |s| s["weather"] == "26°F");
+    bar.until("Fahrenheit", |s| s["weather"]["now"] == "26°F");
     unsafe {
         PostMessageW(
             Some(bar.input()),
@@ -822,22 +838,23 @@ fn weather(bar: &Running, web: &Web) {
         bar.set("sections.weather", show);
         bar.until(show, |s| has(&s["bars"][0], "weather") == there);
     }
-    assert_eq!(web.asked().len(), 2);
+    // The left click opened the flyout, which asks for the days ahead: once, though the answer has none.
+    assert_eq!(web.asked().len(), 3);
 
     // A click elsewhere takes over what was typed. A place that isn't one says so.
     web.answer("/v1/search", 200, "{}");
     bar.click("weather.place=record");
     write(" xyz");
     bar.click("arrangement=weather");
-    let status = bar.until("no such place", |s| s["placeProblem"].is_string());
-    assert!(status["weather"].is_null() && !has(&status["bars"][0], "weather"));
+    let status = bar.until("no such place", |s| s["weather"]["problem"].is_string());
+    assert!(status["weather"]["now"].is_null() && !has(&status["bars"][0], "weather"));
     assert_eq!(line(&status)["line"], "No place has that name");
     // Taken away, and found by the address only once that's allowed.
     bar.click("weather.place=clear");
     bar.until("no place", |s| line(s)["text"] == "City or coordinates");
     let asked = web.paths();
     assert!(
-        !asked.iter().any(|path| path.contains("/ip/")) && asked.len() == 3,
+        !asked.iter().any(|path| path.contains("/ip/")) && asked.len() == 4,
         "{asked:?}"
     );
     let geo =
@@ -845,21 +862,21 @@ fn weather(bar: &Running, web: &Web) {
     web.answer("/v1/ip/geo.json", 200, geo);
     bar.click("weather.findByIp");
     bar.until("the weather here", |s| {
-        s["place"] == "Zurich, Switzerland" && s["weather"] == "26°F"
+        s["weather"]["place"] == "Zurich, Switzerland" && s["weather"]["now"] == "26°F"
     });
     bar.click("weather.findByIp");
     bar.until("none", |s| {
-        s["weather"].is_null() && !has(&s["bars"][0], "weather")
+        s["weather"]["now"].is_null() && !has(&s["bars"][0], "weather")
     });
     // What's changed in the window counts until it's in the file.
     bar.until("it saved", |s| s["saved"] == true);
 
     bar.set("sections.keyboard", "true");
     let status = bar.until("the layout", |s| has(&s["bars"][0], "keyboard"));
-    assert!(status["keyboard"].as_str().unwrap().len() >= 2);
+    assert!(status["keyboard"]["layout"].as_str().unwrap().len() >= 2);
     fs::write(bar.home.join("config.json"), "{}").unwrap();
     bar.until("the defaults", |s| {
-        s["keyboard"] != "" && !has(&s["bars"][0], "keyboard")
+        s["keyboard"]["layout"] != "" && !has(&s["bars"][0], "keyboard")
     });
     unsafe { PostMessageW(Some(panel), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() };
     bar.until("it closed", |s| s["settings"].is_null());

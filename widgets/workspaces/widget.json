@@ -1,0 +1,37 @@
+{
+  "title": "Workspaces",
+  "icon": [
+    ["line", 12, 3, 21, 8, 12, 13, 3, 8, 12, 3],
+    ["line", 3, 12.5, 12, 17.5, 21, 12.5],
+    ["line", 3, 17, 12, 22, 21, 17]
+  ],
+  "first": true,
+  "givesWay": "last",
+  "onBar": true,
+  "perMonitor": true,
+  "saysThrough": true,
+  "options": {
+    "rows": [
+      { "toggle": "showNames", "on": true, "label": "Workspace numbers and names", "note": "Off, the rest stays: the map, signs and icons" },
+      {
+        "pick": "style",
+        "of": [["keys", "Keys"], ["track", "Track"], ["string", "String"], ["solid", "Solid"]],
+        "usual": "string",
+        "label": "Style",
+        "when": { "showNames": true }
+      },
+      {
+        "pick": "thinButtons",
+        "of": [["auto", "If it's tight"], [true, "Always"], [false, "Never"]],
+        "label": "Narrow buttons",
+        "when": { "showNames": true, "style": ["keys", "track", "solid"] }
+      },
+      { "toggle": "scrollToSwitch", "on": true, "label": "Scroll to switch" },
+      { "toggle": "dimEmpty", "on": true, "label": "Dim empty ones", "when": { "showNames": true } },
+      { "toggle": "showIcons", "on": true, "label": "Icons of the open windows", "note": "Of the workspace you see" },
+      { "toggle": "clickToFocus", "on": true, "label": "Click an icon to go to its window", "when": { "showIcons": true } },
+      { "toggle": "showLayout", "on": true, "label": "Map of the windows", "note": "A click on it opens the layouts" },
+      { "toggle": "showPaused", "on": true, "label": "Sign while GlazeWM is paused" }
+    ]
+  }
+}

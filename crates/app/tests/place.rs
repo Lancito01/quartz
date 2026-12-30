@@ -173,7 +173,7 @@ fn opened_by_someone_the_settings_come_to_the_front_with_a_button_on_the_taskbar
         ("QUARTZ_FLYOUTS", "quiet"),
     ];
     let bar = Running::start(1, &more);
-    bar.until("the bar", |s| !s["volume"].is_null());
+    bar.until("the bar", |s| !s["volume"]["percent"].is_null());
     bar.settled();
     // A flyout and the bar aren't on the taskbar or in Alt+Tab.
     unsafe { PostMessageW(Some(bar.main()), WM_HOTKEY, WPARAM(10), LPARAM(0)) }.unwrap();

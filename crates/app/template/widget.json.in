@@ -1,0 +1,11 @@
+{
+  "abi": 1,
+  "title": "__NAME__",
+  "flyout": "__NAME__",
+  "icon": [["arc", 12, 12, 8, 0, 360], ["line", 12, 8, 12, 16], ["line", 8, 12, 16, 12]],
+  "permissions": [],
+  "options": {
+    "title": "__NAME__",
+    "rows": [{ "text": "label", "label": "Label", "note": "Said over the number", "hint": "Clicks" }]
+  }
+}

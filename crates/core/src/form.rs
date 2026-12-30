@@ -2,18 +2,26 @@
 //! test fails while a setting has none.
 
 use crate::arrangement::Side;
-use crate::hidden::{unfinished, unfinished_setting};
 use crate::keys::Shortcut;
 use crate::presets::{self, Palette};
+use crate::registry;
 use crate::screens::ALL;
-use crate::settings::{BarArt, HoverFade, Item, Settings, Show, Skin, WorkspaceStyle};
+use crate::settings::{HoverFade, Item, Settings, Skin};
 use crate::tiling::Layout;
+use crate::widget;
 use serde_json::{Value, json};
+use std::sync::{Mutex, PoisonError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Puts our command in Claude Code's status line, or takes it out.
-    ClaudeCode,
+    /// A button of a widget.
+    Widget(Item, &'static str),
+    /// Lets one the owner has dropped in run, or not.
+    Allow(Item, bool),
+    /// Starts one that crashed again.
+    TryAgain(Item),
+    /// Looks in the folder of widgets again.
+    ReloadWidgets,
     OpenFile,
     Undo,
     Reset,
@@ -110,8 +118,38 @@ pub struct Row {
     pub control: Control,
     /// Whether it makes sense with the other settings. `is_shown` knows about the rest.
     shown: fn(&Settings) -> bool,
+    /// The same for the row of a widget.
+    needs: Option<Needs>,
 }
 
+/// What a row of a widget is only there with.
+#[derive(Clone, Copy)]
+struct Needs {
+    spec: &'static widget::Spec,
+    /// Others of its settings, and what each has to be one of.
+    when: &'static [(&'static str, Vec<Value>)],
+    /// It has to be beside the section it can be one piece with.
+    pair: bool,
+}
+
+impl Needs {
+    fn are_met(self, settings: &Settings) -> bool {
+        let is = |(key, of): &(&str, Vec<Value>)| {
+            settings
+                .option_of(self.spec, key)
+                .is_some_and(|value| of.contains(value))
+        };
+        let beside = || {
+            settings
+                .pairs()
+                .iter()
+                .any(|pair| pair.by.name() == self.spec.name)
+        };
+        self.when.iter().all(is) && (!self.pair || beside())
+    }
+}
+
+#[derive(Clone, Copy)]
 pub struct Group {
     pub title: &'static str,
     /// Shown only while this part is picked on the map.
@@ -119,10 +157,179 @@ pub struct Group {
     pub rows: &'static [Row],
 }
 
+#[derive(Clone, Copy)]
 pub struct Page {
     pub id: &'static str,
     pub label: &'static str,
     pub groups: &'static [Group],
+}
+
+/// The pages of the settings window, with what the widgets add: their switches among the sections, and what else they have
+/// on the Config page, before what's about Windows. Built anew only when other widgets come or go.
+pub fn pages() -> &'static [Page] {
+    static ALL: Mutex<Option<(u32, &[Page])>> = Mutex::new(None);
+    let mut all = ALL.lock().unwrap_or_else(PoisonError::into_inner);
+    let changes = registry::changes();
+    if let Some((of, pages)) = *all
+        && of == changes
+    {
+        return pages;
+    }
+    let mut pages = PAGES.to_vec();
+    for page in &mut pages {
+        let mut groups = page.groups.to_vec();
+        for item in Item::all() {
+            let Some(spec) = item.widget() else {
+                continue;
+            };
+            if page.id == "sections" {
+                let after =
+                    |group: &Group| group.item.is_some_and(|other| other.name() == spec.after);
+                let mut at = groups
+                    .iter()
+                    .rposition(after)
+                    .map_or(groups.len(), |at| at + 1);
+                if spec.last {
+                    let gear = |group: &Group| group.item == Some(Item::Gear);
+                    at = groups.iter().position(gear).unwrap_or(groups.len());
+                }
+                if spec.first {
+                    at = groups
+                        .iter()
+                        .position(|group| group.item.is_some())
+                        .unwrap_or(groups.len());
+                }
+                groups.splice(at..at, section_groups(*item, spec));
+            }
+            if page.id == "config"
+                && let Some(user) = spec
+                    .user
+                    .as_ref()
+                    .filter(|user| user.state != widget::State::Waiting)
+            {
+                let windows = groups.iter().position(|group| group.title == "Windows");
+                groups.insert(
+                    windows.unwrap_or(groups.len()),
+                    allow_group(*item, spec, user),
+                );
+            }
+        }
+        page.groups = groups.leak();
+    }
+    let pages = pages.leak();
+    *all = Some((changes, pages));
+    pages
+}
+
+/// Where one the owner has dropped in stands, and the buttons to change that.
+fn allow_group(item: Item, spec: &widget::Spec, user: &widget::User) -> Group {
+    let may: Vec<_> = spec
+        .permissions
+        .iter()
+        .map(|one| one.shown_as().to_lowercase())
+        .collect();
+    let may = may.join(" and to ");
+    let file = user.file;
+    let (asks, has) = match may.is_empty() {
+        true => (
+            format!("{file} asks for no permissions"),
+            format!("{file} has no permissions"),
+        ),
+        false => (format!("{file} asks to {may}"), format!("{file} may {may}")),
+    };
+    let button = |label: &'static str, note: String, action, says| {
+        row("", label, note.leak(), Button(action, says))
+    };
+    let allow = Action::Allow(item, true);
+    let deny = Action::Allow(item, false);
+    let rows = match user.state {
+        // Asked from the warning sign.
+        widget::State::Waiting => Vec::new(),
+        widget::State::Allowed => vec![button("Allowed", has, deny, "Stop")],
+        widget::State::Denied => vec![button("Not allowed", asks, allow, "Allow")],
+        widget::State::Broken => vec![
+            button(
+                "It stopped working",
+                "It crashed or hung twice".into(),
+                Action::TryAgain(item),
+                "Try again",
+            ),
+            button("Allowed", has, deny, "Stop"),
+        ],
+        widget::State::Unfit(why) => vec![button(
+            "It can't run",
+            format!("{file}: {why}"),
+            Action::ReloadWidgets,
+            "Reload",
+        )],
+    };
+    Group {
+        title: format!("{} (yours)", spec.title).leak(),
+        item: None,
+        rows: rows.leak(),
+    }
+}
+
+/// A widget's groups on the Sections page: its own settings and where it goes, and those it has under another heading.
+fn section_groups(item: Item, spec: &'static widget::Spec) -> Vec<Group> {
+    // A list has no row: it's set by dragging.
+    let shown = || {
+        spec.options
+            .iter()
+            .filter(|one| !matches!(one.kind, widget::Kind::List { .. }))
+    };
+    let own = |one: &'static widget::Choice| {
+        let path = one
+            .kind
+            .setting()
+            .map_or("", |(key, _)| &*spec.path(key).leak());
+        let control = match one.kind {
+            widget::Kind::Text { hint, .. } => Text(hint),
+            widget::Kind::Toggle { .. } => Toggle,
+            widget::Kind::Drive { .. } => Drives,
+            widget::Kind::Pick { of, .. } => Choice(of),
+            widget::Kind::Number {
+                min,
+                max,
+                step,
+                unit,
+                ..
+            } => Number {
+                min,
+                max,
+                step,
+                unit,
+            },
+            widget::Kind::Button { id, says } => Button(Action::Widget(item, id), says),
+            widget::Kind::List { .. } => unreachable!("left out above"),
+        };
+        let pair = spec.joins.is_some_and(|joins| joins.path == path);
+        Row {
+            needs: Some(Needs {
+                spec,
+                when: one.when,
+                pair,
+            }),
+            ..row(path, one.label, one.note, control)
+        }
+    };
+    // What's different on each monitor is on all of them.
+    let main_only = (!spec.per_monitor).then(|| main_only(item));
+    let group = |title, rows: Vec<Row>| Group {
+        title,
+        item: Some(item),
+        rows: rows.leak(),
+    };
+    let first = shown().filter(|one| one.under.is_none()).map(own);
+    let mut all = vec![group(
+        spec.heading,
+        first.chain([pin(item)]).chain(main_only).collect(),
+    )];
+    let more: Vec<_> = shown().filter(|one| one.under.is_some()).collect();
+    if let Some(title) = more.first().and_then(|one| one.under) {
+        all.push(group(title, more.into_iter().map(own).collect()));
+    }
+    all
 }
 
 const fn row(path: &'static str, label: &'static str, note: &'static str, control: Control) -> Row {
@@ -132,6 +339,7 @@ const fn row(path: &'static str, label: &'static str, note: &'static str, contro
         note,
         control,
         shown: |_| true,
+        needs: None,
     }
 }
 
@@ -188,7 +396,6 @@ impl Row {
     /// Whether it does anything with the other settings as they are.
     pub fn is_shown(&self, settings: &Settings) -> bool {
         let there = match self.control {
-            Control::Pin(item) | Control::Among(item) if unfinished(item) => false,
             Control::Pin(item) => {
                 let with = Settings {
                     bar: crate::settings::Bar {
@@ -201,7 +408,7 @@ impl Row {
             }
             _ => true,
         };
-        there && !unfinished_setting(self.path) && (self.shown)(settings)
+        there && (self.shown)(settings) && self.needs.is_none_or(|needs| needs.are_met(settings))
     }
 }
 
@@ -230,15 +437,6 @@ pub fn off(settings: &Settings) -> Vec<(&'static str, &'static str)> {
     };
     off.extend(solid);
     off
-}
-
-fn has_workspaces(settings: &Settings) -> bool {
-    settings.sections.workspaces != Show::Never
-}
-
-/// Whether their buttons are there.
-fn has_names(settings: &Settings) -> bool {
-    has_workspaces(settings) && settings.workspaces.show_names
 }
 
 /// Whether the space at this side of the bar does anything.
@@ -272,15 +470,6 @@ const fn points(min: f64, max: f64, step: f64) -> Control {
     }
 }
 
-const fn minutes(max: f64) -> Control {
-    Control::Number {
-        min: 1.0,
-        max,
-        step: 1.0,
-        unit: Unit::Minutes,
-    }
-}
-
 /// Whether the windows are wanted in places of a layout.
 fn is_fixed(settings: &Settings) -> bool {
     settings.tiling.layout.is_fixed()
@@ -288,7 +477,7 @@ fn is_fixed(settings: &Settings) -> bool {
 
 use Control::{Button, Choice, Drives, Key, Map, Monitors, Number, Shades, Text, Themes, Toggle};
 
-pub const PAGES: &[Page] = &[
+const PAGES: &[Page] = &[
     Page {
         id: "appearance",
         label: "Appearance",
@@ -463,595 +652,9 @@ pub const PAGES: &[Page] = &[
                 rows: &[row("hidden.sections", "Hidden", "", Control::Hidden)],
             },
             Group {
-                title: "Workspaces",
-                item: Some(Item::Workspaces),
-                rows: &[
-                    row("sections.workspaces", "Show", "", Choice(SHOW)),
-                    only(
-                        has_workspaces,
-                        row(
-                            "workspaces.showNames",
-                            "Workspace numbers and names",
-                            "Off, the rest stays: the map, signs and icons",
-                            Toggle,
-                        ),
-                    ),
-                    only(
-                        has_names,
-                        row(
-                            "workspaces.style",
-                            "Style",
-                            "",
-                            Choice(&[
-                                ("keys", "Keys"),
-                                ("track", "Track"),
-                                ("string", "String"),
-                                ("solid", "Solid"),
-                            ]),
-                        ),
-                    ),
-                    only(
-                        |s| has_names(s) && s.workspaces.style != WorkspaceStyle::String,
-                        row(
-                            "workspaces.thinButtons",
-                            "Narrow buttons",
-                            "",
-                            Choice(&[
-                                ("auto", "If it's tight"),
-                                ("true", "Always"),
-                                ("false", "Never"),
-                            ]),
-                        ),
-                    ),
-                    only(
-                        has_workspaces,
-                        row("workspaces.scrollToSwitch", "Scroll to switch", "", Toggle),
-                    ),
-                    only(
-                        has_names,
-                        row("workspaces.dimEmpty", "Dim empty ones", "", Toggle),
-                    ),
-                    only(
-                        has_workspaces,
-                        row(
-                            "workspaces.showIcons",
-                            "Icons of the open windows",
-                            "Of the workspace you see",
-                            Toggle,
-                        ),
-                    ),
-                    only(
-                        |s| has_workspaces(s) && s.workspaces.show_icons,
-                        row(
-                            "workspaces.clickToFocus",
-                            "Click an icon to go to its window",
-                            "",
-                            Toggle,
-                        ),
-                    ),
-                    only(
-                        has_workspaces,
-                        row(
-                            "workspaces.showLayout",
-                            "Map of the windows",
-                            "A click on it opens the layouts",
-                            Toggle,
-                        ),
-                    ),
-                    only(
-                        has_workspaces,
-                        row(
-                            "workspaces.showPaused",
-                            "Sign while GlazeWM is paused",
-                            "",
-                            Toggle,
-                        ),
-                    ),
-                    pin(Item::Workspaces),
-                ],
-            },
-            Group {
-                title: "Clock",
-                item: Some(Item::Clock),
-                rows: &[
-                    row(
-                        "clock.use24h",
-                        "Hours",
-                        "",
-                        Choice(&[("auto", "Like Windows"), ("true", "24"), ("false", "12")]),
-                    ),
-                    row("clock.showSeconds", "Seconds", "", Toggle),
-                    row(
-                        "clock.fullDate",
-                        "Date",
-                        "",
-                        Choice(&[
-                            ("auto", "If it fits"),
-                            ("preferred", "Before others"),
-                            ("true", "Always"),
-                            ("false", "Never"),
-                        ]),
-                    ),
-                    row(
-                        "clock.dot",
-                        "Dot",
-                        "",
-                        Choice(&[
-                            ("none", "None"),
-                            ("before", "Before"),
-                            ("after", "After"),
-                            ("both", "Both"),
-                        ]),
-                    ),
-                    row(
-                        "clock.firstDay",
-                        "Week starts",
-                        "On the calendar that a click on the clock opens",
-                        Choice(&[
-                            ("auto", "Like Windows"),
-                            ("monday", "Monday"),
-                            ("sunday", "Sunday"),
-                            ("saturday", "Saturday"),
-                        ]),
-                    ),
-                    row(
-                        "clock.weekNumbers",
-                        "Week numbers on the calendar",
-                        "",
-                        Toggle,
-                    ),
-                    row(
-                        "clock.calendars",
-                        "Your calendars",
-                        ".ics addresses or files, with ; between them. Read every half hour",
-                        Text("https://"),
-                    ),
-                    pin(Item::Clock),
-                    main_only(Item::Clock),
-                ],
-            },
-            Group {
-                title: "Clock panel",
-                item: Some(Item::Clock),
-                rows: &[
-                    row("home.player", "Player", "While something plays", Toggle),
-                    row(
-                        "home.events",
-                        "Next event on the bar",
-                        "Beside the time, in the hour before it",
-                        Toggle,
-                    ),
-                    row("home.timer", "Timers", "", Toggle),
-                    row("home.focus", "Focus", "Rounds of work and breaks", Toggle),
-                    row("home.todo", "To-do list", "", Toggle),
-                    row(
-                        "home.sound",
-                        "Sound",
-                        "When a timer or round ends, or an event begins",
-                        Toggle,
-                    ),
-                    row(
-                        "home.capture",
-                        "Microphone and camera in use",
-                        "A sign beside the time, and by whom on the panel",
-                        Toggle,
-                    ),
-                    only(
-                        |s| s.home.capture,
-                        row(
-                            "home.captureQuiet",
-                            "No sign for",
-                            "Programs that always listen, with ; between them",
-                            Text("Discord; Wave Link"),
-                        ),
-                    ),
-                    only(
-                        |s| s.home.focus,
-                        row("home.work", "Work", "", minutes(120.0)),
-                    ),
-                    only(
-                        |s| s.home.focus,
-                        row("home.rest", "Break", "", minutes(60.0)),
-                    ),
-                    only(
-                        |s| s.home.focus,
-                        row("home.longRest", "Long break", "", minutes(90.0)),
-                    ),
-                    only(
-                        |s| s.home.focus,
-                        row(
-                            "home.rounds",
-                            "Rounds until the long break",
-                            "",
-                            Number {
-                                min: 1.0,
-                                max: 12.0,
-                                step: 1.0,
-                                unit: Unit::Count,
-                            },
-                        ),
-                    ),
-                    only(
-                        |s| s.home.focus,
-                        row(
-                            "home.keepGoing",
-                            "Start the next round by itself",
-                            "If not, it waits after each break",
-                            Toggle,
-                        ),
-                    ),
-                ],
-            },
-            Group {
-                title: "Media",
-                item: Some(Item::Media),
-                rows: &[
-                    row("sections.media", "Show", "", Choice(SHOW)),
-                    row(
-                        "media.style",
-                        "Controls",
-                        "",
-                        Choice(&[
-                            ("pill", "Pill"),
-                            ("tucked", "Tucked"),
-                            ("capsule", "Capsule"),
-                            ("modern", "Modern"),
-                            ("off", "Off"),
-                        ]),
-                    ),
-                    row("media.appIcon", "Icon of the player", "", Toggle),
-                    row(
-                        "media.scrollSessions",
-                        "Scroll to switch players",
-                        "While more than one has something to play",
-                        Toggle,
-                    ),
-                    row(
-                        "media.albumArt",
-                        "Cover in the player",
-                        "",
-                        Choice(&[
-                            ("off", "Off"),
-                            ("small", "Small"),
-                            ("large", "Large"),
-                            ("background", "Behind"),
-                        ]),
-                    ),
-                    row(
-                        "media.progress",
-                        "Progress in the player",
-                        "",
-                        Choice(&[("line", "Line"), ("wave", "Wave"), ("bars", "Bars")]),
-                    ),
-                    row("media.equalizer", "Equalizer", "", Toggle),
-                    only(
-                        |s| s.media.equalizer,
-                        row(
-                            "media.liveEqualizer",
-                            "Follow the sound",
-                            "Only of the app that's playing",
-                            Toggle,
-                        ),
-                    ),
-                    row(
-                        "media.barArt",
-                        "Cover",
-                        "Where it shows in full, fading out from there",
-                        Choice(&[
-                            ("off", "Off"),
-                            ("left", "Left"),
-                            ("center", "Center"),
-                            ("right", "Right"),
-                            ("full", "Full"),
-                        ]),
-                    ),
-                    only(
-                        |s| s.media.bar_art != BarArt::Off,
-                        row(
-                            "media.barArtSpin",
-                            "Spin the cover",
-                            "While music plays",
-                            Toggle,
-                        ),
-                    ),
-                    only(
-                        |s| s.media.bar_art != BarArt::Off && s.media.bar_art_spin,
-                        row("media.barArtSpinAll", "Spin it for videos too", "", Toggle),
-                    ),
-                    only(
-                        Settings::can_join,
-                        row(
-                            "media.joinClock",
-                            "Joined with the clock",
-                            "One piece, with the cover behind both",
-                            Toggle,
-                        ),
-                    ),
-                    pin(Item::Media),
-                    main_only(Item::Media),
-                ],
-            },
-            Group {
-                title: "Volume",
-                item: Some(Item::Volume),
-                rows: &[
-                    row("sections.volume", "Show", "", Choice(SHOW)),
-                    only(
-                        |s| s.sections.volume != Show::Never,
-                        row(
-                            "volume.scrollStep",
-                            "One step of the wheel",
-                            "",
-                            points(1.0, 20.0, 1.0),
-                        ),
-                    ),
-                    row("volume.wave", "Volume in its flyout as a wave", "", Toggle),
-                    pin(Item::Volume),
-                    main_only(Item::Volume),
-                ],
-            },
-            Group {
-                title: "Network",
-                item: Some(Item::Network),
-                rows: &[
-                    row("sections.network", "Show", "", Choice(SHOW)),
-                    only(
-                        |s| s.sections.network != Show::Never,
-                        row(
-                            "network.units",
-                            "Rates in",
-                            "",
-                            Choice(&[("bytes", "Bytes"), ("bits", "Bits")]),
-                        ),
-                    ),
-                    only(
-                        |s| s.sections.network != Show::Never,
-                        row(
-                            "network.dimBelow",
-                            "Dim below",
-                            "",
-                            Number {
-                                min: 0.0,
-                                max: 100.0,
-                                step: 1.0,
-                                unit: Unit::KibPerSecond,
-                            },
-                        ),
-                    ),
-                    pin(Item::Network),
-                    main_only(Item::Network),
-                ],
-            },
-            Group {
-                title: "Processor",
-                item: Some(Item::Cpu),
-                rows: &[
-                    row("sections.cpu", "Show", "", Choice(SHOW)),
-                    only(
-                        |s| s.sections.cpu != Show::Never,
-                        row("cpu.highUsage", "Warn from", "", points(0.0, 100.0, 5.0)),
-                    ),
-                    pin(Item::Cpu),
-                    main_only(Item::Cpu),
-                ],
-            },
-            Group {
-                title: "Memory",
-                item: Some(Item::Memory),
-                rows: &[
-                    row("sections.memory", "Show", "", Choice(SHOW)),
-                    only(
-                        |s| s.sections.memory != Show::Never,
-                        row("memory.highUsage", "Warn from", "", points(0.0, 100.0, 5.0)),
-                    ),
-                    pin(Item::Memory),
-                    main_only(Item::Memory),
-                ],
-            },
-            Group {
-                title: "Disk",
-                item: Some(Item::Disk),
-                rows: &[
-                    row("sections.disk", "Show", "", Choice(SHOW)),
-                    only(
-                        |s| s.sections.disk != Show::Never,
-                        row("disk.mountPoint", "Drive", "", Drives),
-                    ),
-                    only(
-                        |s| s.sections.disk != Show::Never,
-                        row("disk.highUsage", "Warn from", "", points(0.0, 100.0, 5.0)),
-                    ),
-                    pin(Item::Disk),
-                    main_only(Item::Disk),
-                ],
-            },
-            Group {
-                title: "Battery",
-                item: Some(Item::Battery),
-                rows: &[
-                    row(
-                        "sections.battery",
-                        "Show",
-                        "Only on a PC that has one",
-                        Choice(SHOW),
-                    ),
-                    only(
-                        |s| s.sections.battery != Show::Never,
-                        row(
-                            "battery.midCharge",
-                            "Middle colour up to",
-                            "",
-                            points(0.0, 100.0, 5.0),
-                        ),
-                    ),
-                    only(
-                        |s| s.sections.battery != Show::Never,
-                        row(
-                            "battery.lowCharge",
-                            "Low colour up to",
-                            "",
-                            points(0.0, 100.0, 5.0),
-                        ),
-                    ),
-                    pin(Item::Battery),
-                    main_only(Item::Battery),
-                ],
-            },
-            Group {
-                title: "Weather",
-                item: Some(Item::Weather),
-                rows: &[
-                    row("sections.weather", "Show", "", Choice(SHOW)),
-                    only(
-                        |s| s.sections.weather != Show::Never,
-                        row("weather.place", "Place", "", Text("City or coordinates")),
-                    ),
-                    only(
-                        |s| s.sections.weather != Show::Never,
-                        row(
-                            "weather.findByIp",
-                            "Find it by IP address",
-                            "Asks geojs.io where your address is, while no place is set",
-                            Toggle,
-                        ),
-                    ),
-                    only(
-                        |s| s.sections.weather != Show::Never,
-                        row(
-                            "weather.unit",
-                            "Unit",
-                            "Weather data by Open-Meteo.com",
-                            Choice(&[("celsius", "Celsius"), ("fahrenheit", "Fahrenheit")]),
-                        ),
-                    ),
-                    pin(Item::Weather),
-                    main_only(Item::Weather),
-                ],
-            },
-            Group {
-                title: "Keyboard layout",
-                item: Some(Item::Keyboard),
-                rows: &[
-                    row("sections.keyboard", "Show", "", Choice(SHOW)),
-                    only(
-                        |s| s.sections.keyboard != Show::Never,
-                        row(
-                            "keyboard.format",
-                            "Format",
-                            "",
-                            Choice(&[("language", "EN"), ("layout", "en-US")]),
-                        ),
-                    ),
-                    pin(Item::Keyboard),
-                    main_only(Item::Keyboard),
-                ],
-            },
-            Group {
-                title: "Tray",
-                item: Some(Item::Tray),
-                rows: &[
-                    row(
-                        "sections.tray",
-                        "Show",
-                        "Stands in for Windows' own tray, which goes on as it was",
-                        Choice(SHOW),
-                    ),
-                    only(
-                        |s| s.sections.tray != Show::Never,
-                        row(
-                            "tray.invertIcons",
-                            "Invert the icons",
-                            "For black ones on a dark bar, or white ones on a light one",
-                            Toggle,
-                        ),
-                    ),
-                    pin(Item::Tray),
-                    main_only(Item::Tray),
-                ],
-            },
-            Group {
-                title: "AI limits",
-                item: Some(Item::Limits),
-                rows: &[
-                    row(
-                        "sections.limits",
-                        "Show",
-                        "Once a program has said something about them",
-                        Choice(SHOW),
-                    ),
-                    row(
-                        "limits.count",
-                        "Numbers are what's",
-                        "",
-                        Choice(&[("left", "Left"), ("used", "Used")]),
-                    ),
-                    row(
-                        "limits.low",
-                        "Stands out with this left",
-                        "",
-                        points(0.0, 100.0, 5.0),
-                    ),
-                    row(
-                        "",
-                        "Claude Code",
-                        "Through its status line, which still shows what it did",
-                        Button(Action::ClaudeCode, "Disconnect"),
-                    ),
-                    row(
-                        "limits.claudeApp",
-                        "Claude app",
-                        "From the history of limits it keeps on this PC",
-                        Toggle,
-                    ),
-                    row(
-                        "limits.codex",
-                        "Codex",
-                        "From its logs on this PC, and nothing else in them",
-                        Toggle,
-                    ),
-                    row("limits.file", "Own file", "", Text("C:\\limits.json")),
-                    row("limits.address", "Own address", "", Text("https://")),
-                    pin(Item::Limits),
-                    main_only(Item::Limits),
-                ],
-            },
-            Group {
-                title: "Power",
-                item: Some(Item::Power),
-                rows: &[
-                    row(
-                        "sections.power",
-                        "Show",
-                        "Not while clicks go through",
-                        Choice(SHOW),
-                    ),
-                    row(
-                        "power.delay",
-                        "Wait before a restart or shutdown",
-                        "Can be cancelled until then",
-                        Number {
-                            min: 0.0,
-                            max: 300.0,
-                            step: 5.0,
-                            unit: Unit::Seconds,
-                        },
-                    ),
-                    pin(Item::Power),
-                    main_only(Item::Power),
-                ],
-            },
-            Group {
                 title: "Settings button",
                 item: Some(Item::Gear),
-                rows: &[
-                    row(
-                        "sections.gear",
-                        "Show",
-                        "Right-clicking the bar opens the settings too",
-                        Choice(SHOW),
-                    ),
-                    pin(Item::Gear),
-                ],
+                rows: &[pin(Item::Gear)],
             },
         ],
     },
@@ -1445,6 +1048,16 @@ pub const PAGES: &[Page] = &[
                 ],
             },
             Group {
+                title: "Widgets",
+                item: None,
+                rows: &[row(
+                    "",
+                    "Your widgets",
+                    "A widget's .dll dropped into the widgets folder beside your settings shows up by itself",
+                    Button(Action::ReloadWidgets, "Reload"),
+                )],
+            },
+            Group {
                 title: "Settings file",
                 item: None,
                 rows: &[
@@ -1598,12 +1211,6 @@ impl Control {
     }
 }
 
-const SHOW: &[(&str, &str)] = &[
-    ("auto", "If it fits"),
-    ("true", "Always"),
-    ("false", "Never"),
-];
-
 /// The value a choice stands for in the file, where `true` and `false` aren't text.
 pub fn chosen(option: &str) -> Value {
     option.parse::<bool>().map_or(json!(option), |on| json!(on))
@@ -1611,21 +1218,8 @@ pub fn chosen(option: &str) -> Value {
 
 pub fn item_name(item: Item) -> &'static str {
     match item {
-        Item::Workspaces => "Workspaces",
-        Item::Clock => "Clock",
-        Item::Media => "Media",
-        Item::Volume => "Volume",
-        Item::Network => "Network",
-        Item::Cpu => "CPU",
-        Item::Memory => "Memory",
-        Item::Disk => "Disk",
-        Item::Battery => "Battery",
-        Item::Weather => "Weather",
-        Item::Keyboard => "Keyboard layout",
-        Item::Tray => "Tray",
-        Item::Limits => "AI limits",
-        Item::Power => "Power",
         Item::Gear => "Settings button",
+        _ => item.widget().map_or("", |spec| spec.title),
     }
 }
 
@@ -1672,12 +1266,17 @@ pub fn virtually(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    fn volume() -> crate::settings::Item {
+        crate::settings::Item::named("volume").expect("it's built in")
+    }
+
     use super::*;
     use crate::presets::PRESETS;
+    use crate::settings::test_items::{clock, cpu, media};
     use crate::tiling::{MasterSide, NewWindows};
 
     fn rows() -> impl Iterator<Item = &'static Row> {
-        PAGES
+        pages()
             .iter()
             .flat_map(|page| page.groups)
             .flat_map(|group| group.rows)
@@ -1724,7 +1323,8 @@ mod tests {
         settings.push("theme.colors".into());
         // The palette and its sides are picked in place of these.
         settings.retain(|path| !path.ends_with("reset") && !path.ends_with("Preset"));
-        // Icons are pinned and ordered by dragging them, and so are the sections.
+        // Icons are pinned and ordered by dragging them, and so are the sections, also off the bar and back on.
+        settings.retain(|path| !path.starts_with("sections."));
         settings.retain(|path| {
             !["tray.pinned", "tray.order"].contains(&path.as_str())
                 && !path.starts_with("arrangement.")
@@ -1753,7 +1353,7 @@ mod tests {
                 Monitors => vec![json!("primary"), json!(r"\\.\DISPLAY2")],
                 Drives => vec![json!("C:\\"), json!("D:\\")],
                 Map => vec![
-                    serde_json::to_value(Settings::default().arrangement.moved(Item::Cpu, 0, 0))
+                    serde_json::to_value(Settings::default().arrangement.moved(cpu(), 0, 0))
                         .unwrap(),
                 ],
                 Key => vec![json!(""), json!("Ctrl+Alt+M"), json!("PageUp")],
@@ -1795,8 +1395,8 @@ mod tests {
 
     #[test]
     fn a_switch_can_be_about_one_thing_in_a_list() {
-        let (cpu, list) = (Control::Among(Item::Cpu), json!(["media", "volume"]));
-        assert!(!cpu.is_on(&list) && Control::Among(Item::Media).is_on(&list));
+        let (cpu, list) = (Control::Among(cpu()), json!(["media", "volume"]));
+        assert!(!cpu.is_on(&list) && Control::Among(media()).is_on(&list));
         let with = cpu.switched(&list, true);
         assert_eq!(with, json!(["media", "volume", "cpu"]));
         assert!(cpu.is_on(&with) && cpu.switched(&with, true) == with);
@@ -1806,7 +1406,7 @@ mod tests {
 
     #[test]
     fn only_what_can_be_in_the_center_can_be_pinned() {
-        let clock = Control::Pin(Item::Clock);
+        let clock = Control::Pin(clock());
         assert_eq!(clock.switched(&json!(null), true), json!("clock"));
         assert!(clock.is_on(&json!("clock")) && !clock.is_on(&json!("media")));
         assert_eq!(clock.switched(&json!("clock"), false), json!(null));
@@ -1820,10 +1420,10 @@ mod tests {
                 })
                 .collect()
         };
-        let all = Item::ALL.iter().filter(|item| !unfinished(**item));
+        let all = Item::all().iter();
         assert_eq!(offered("{}").len(), all.count());
         let some = r#"{"arrangement":{"left":[["workspaces","clock"]],"middle":[["media"],["volume"]],"right":[["network"]]}}"#;
-        assert_eq!(offered(some), [Item::Media, Item::Volume]);
+        assert_eq!(offered(some), [media(), volume()]);
         assert_eq!(
             offered(r#"{"arrangement":{"left":[["cpu"]],"middle":null}}"#),
             []
@@ -1837,7 +1437,7 @@ mod tests {
                 r#"{{"bar":{{"pinToCenter":"{pinned}"}},"media":{{"joinClock":{joined}}},"arrangement":{{"left":null,"middle":[["clock","media"],["volume"]],"right":null}}}}"#
             );
             let settings = Settings::read(&text).0;
-            [Item::Clock, Item::Media, Item::Volume].map(|item| {
+            [clock(), media(), volume()].map(|item| {
                 let row = pin(item);
                 let value = row.seen_as(value(&settings, row.path), &settings);
                 row.control.is_on(&value)
@@ -1847,21 +1447,6 @@ mod tests {
         assert_eq!(on(true, "media"), [true, true, false]);
         assert_eq!(on(true, "volume"), [false, false, true]);
         assert_eq!(on(false, "media"), [false, true, false]);
-    }
-
-    #[test]
-    fn nothing_is_offered_for_what_is_not_finished() {
-        let settings = Settings::read(r#"{"sections":{"tray":true}}"#).0;
-        let trays = rows().filter(|row| {
-            let item = matches!(
-                row.control,
-                Control::Pin(Item::Tray) | Control::Among(Item::Tray)
-            );
-            item || row.path.starts_with("tray.")
-                || ["sections.tray", "keys.openTray"].contains(&row.path)
-        });
-        let shown: Vec<_> = trays.map(|row| row.is_shown(&settings)).collect();
-        assert_eq!(shown, [crate::hidden::TRAY_READY; 5]);
     }
 
     #[test]
@@ -1924,31 +1509,23 @@ mod tests {
                 }
             })
         };
-        use crate::settings::{Animations, Dot, Edge, Gradient, MediaStyle};
+        use crate::settings::{Animations, Edge, Gradient};
         assert_eq!(count("skin"), Some(Skin::ALL.len()));
-        assert_eq!(
-            count("media.progress"),
-            Some(crate::settings::Progress::ALL.len())
-        );
         assert_eq!(
             count("glass.backdrop"),
             Some(crate::settings::Backdrop::ALL.len())
         );
-        assert_eq!(count("media.barArt"), Some(BarArt::ALL.len()));
         assert_eq!(count("bar.direction"), Some(Edge::ALL.len()));
-        assert_eq!(count("workspaces.style"), Some(WorkspaceStyle::ALL.len()));
-        assert_eq!(count("media.style"), Some(MediaStyle::ALL.len()));
-        assert_eq!(count("clock.dot"), Some(Dot::ALL.len()));
+        assert_eq!(
+            count("workspaces.style"),
+            Some(crate::tabs::Style::ALL.len())
+        );
         assert_eq!(count("bar.hoverFade"), Some(HoverFade::ALL.len()));
         assert_eq!(count("bar.gradient"), Some(Gradient::ALL.len()));
-        use crate::settings::{AlbumArt, NetworkUnits};
-        assert_eq!(count("media.albumArt"), Some(AlbumArt::ALL.len()));
-        use crate::settings::LimitCount;
-        assert_eq!(count("limits.count"), Some(LimitCount::ALL.len()));
+        use crate::settings::NetworkUnits;
         assert_eq!(count("network.units"), Some(NetworkUnits::ALL.len()));
-        use crate::settings::{KeyboardFormat, TemperatureUnit};
-        assert_eq!(count("weather.unit"), Some(TemperatureUnit::ALL.len()));
-        assert_eq!(count("keyboard.format"), Some(KeyboardFormat::ALL.len()));
+        assert_eq!(count("weather.unit"), Some(2));
+        assert_eq!(count("keyboard.format"), Some(2));
         assert_eq!(count("tiling.master.side"), Some(MasterSide::ALL.len()));
         assert_eq!(count("tiling.newWindows"), Some(NewWindows::ALL.len()));
         assert_eq!(count("performance.animations"), Some(Animations::ALL.len()));

@@ -1,0 +1,98 @@
+//! A counter: the wheel or the middle button over it on the bar counts, and its flyout has the number.
+//!
+//! You never draw. You say what to show (`face`, `sheet`) and hear what's done to it (`input`). Threads of your own send
+//! what they find with `host.post`, and it comes back in `told`. The network is `host.net()`, with the permission for it
+//! in widget.json.
+
+use quartz_widget::{
+    Done, Face, Host, Input, News, Widget,
+    flyout::{Ink, Part, Role, Sheet, Look},
+    json,
+    lay::{self, Column},
+};
+
+struct Counter {
+    host: Host,
+    count: u32,
+    label: String,
+}
+
+fn make(host: Host) -> Counter {
+    // What it kept the last time.
+    let count = host.kept().and_then(|text| text.parse().ok()).unwrap_or(0);
+    Counter {
+        host,
+        count,
+        label: "Clicks".into(),
+    }
+}
+
+impl Counter {
+    fn set(&mut self, count: u32) {
+        self.count = count;
+        if let Err(why) = self.host.keep(&count.to_string()) {
+            self.host.log(&why);
+        }
+    }
+}
+
+impl Widget for Counter {
+    fn options(&mut self, options: &json::Value) {
+        let label = options["label"].as_str().unwrap_or_default();
+        self.label = if label.is_empty() { "Clicks" } else { label }.into();
+    }
+
+    /// Whether it's on the bar, and whether its flyout is open: don't do anything that nobody sees.
+    fn wanted(&mut self, _on_bar: bool, _open: bool) {}
+
+    fn told(&mut self, _news: News) {}
+
+    /// The ring and the number on the bar, or `Face::Label` for a picture with words. `None` takes it off.
+    fn face(&self) -> Option<Face> {
+        Some(Face::Ring {
+            color: None,
+            percent: (self.count % 101) as u8,
+            number: (self.count % 101) as u8,
+        })
+    }
+
+    /// The flyout, from top to bottom. `rem` is the size of the text.
+    fn sheet(&self, rem: f32) -> Sheet {
+        let mut column = Column::new(rem);
+        column.heading(&self.label);
+        column.numbers(&[lay::Stat {
+            id: "count",
+            label: "So far",
+            value: &self.count.to_string(),
+            ink: Ink::Accent,
+        }]);
+        column.apart();
+        let tile = column.tile(2.4 * rem, lay::NEAR);
+        column.put(Part {
+            name: "Start again".into(),
+            role: Role::Button,
+            act: Some(Host::act("reset")),
+            ..lay::part("reset", tile, Look::Tile { lit: false })
+        });
+        let words = lay::aligned(lay::text("Start again", rem, Ink::Text), false, 0.5);
+        column.put(lay::part("reset words", tile, words));
+        column.end()
+    }
+
+    fn input(&mut self, input: Input) -> Done {
+        match input {
+            Input::Middle => self.set(self.count + 1),
+            Input::Wheel(steps) => self.set(self.count.saturating_add_signed(steps)),
+            Input::Act { does: "reset", .. } => self.set(0),
+            _ => {}
+        }
+        Done::Nothing
+    }
+
+    /// What `quartz status` says of it.
+    fn status(&self) -> json::Value {
+        json::json!({"count": self.count, "label": self.label})
+    }
+}
+
+quartz_widget::export!(make);
