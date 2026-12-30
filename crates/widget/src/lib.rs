@@ -59,7 +59,7 @@ pub mod private {
     /// Sounds, for the owner's own copy only.
     pub mod chime {
         pub use quartz_core::chime::Chime;
-        pub use quartz_platform::chime::play;
+        pub use quartz_platform::chime::{play, ring, stop};
     }
 
     /// What plays, in whichever program, and the sound of one.
@@ -110,7 +110,7 @@ pub use quartz_core::{
     color, disc, field, flyout, given, graph,
     keys::Combo,
     lay,
-    line::{Keeps, Line, Pill},
+    line::{Drain, Keeps, Line, Pill},
     load,
     panel::Rect,
     players::Timeline,

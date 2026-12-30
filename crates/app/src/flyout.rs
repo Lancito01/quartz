@@ -10,9 +10,10 @@ use crate::{
     shell::{self, held},
     tip::Tip,
     typing,
-    view::{Leaving, place as put},
+    view::{Glass, Leaving, place as put},
 };
 use quartz_core::{
+    color::Rgb,
     disc,
     flyout::{self, Act, Area, Kind, Look, Move, Part, Role, Sheet},
     panel::Rect,
@@ -129,6 +130,17 @@ pub struct Anchor {
     pub middle: i32,
 }
 
+/// Where the cards with a cover are.
+fn cards(sheet: &Sheet) -> Vec<Rect> {
+    let card = |part: &&Part| matches!(part.look, Look::Backdrop { .. });
+    sheet
+        .parts
+        .iter()
+        .filter(card)
+        .map(|part| part.rect)
+        .collect()
+}
+
 /// How it looks, apart from what's on it.
 #[derive(Clone, PartialEq)]
 struct Style {
@@ -140,6 +152,9 @@ struct Style {
     rem: f32,
     edge: Edge,
     animations: Animations,
+    /// Whether texts turn light or dark by what's behind them, and between which colours.
+    adapts: bool,
+    inks: Option<(Rgb, Rgb)>,
 }
 
 impl Style {
@@ -153,11 +168,22 @@ impl Style {
             rem: settings.theme.font_size,
             edge: settings.bar.direction,
             animations: settings.performance.animations,
+            adapts: settings.glass.adaptive_text,
+            inks: settings.inks(),
         }
     }
 
     fn glass(&self) -> Option<f32> {
         (self.skin == Skin::Glass).then_some(self.tint)
+    }
+
+    fn adapts(&self) -> Option<Glass> {
+        let tint = self.glass().filter(|_| self.adapts)?;
+        Some(Glass {
+            tint: Some(tint),
+            live: self.backdrop == Backdrop::Live,
+            inks: self.inks,
+        })
     }
 }
 
@@ -328,6 +354,8 @@ impl Flyout {
                 theme,
                 rem: style.rem,
                 glass: style.glass(),
+                adapts: style.adapts(),
+                cards: cards(&sheet),
                 pictures,
                 mover: mover.clone(),
             },
@@ -563,6 +591,7 @@ impl Flyout {
         self.kit.pictures = pictures;
         // What's under the pointer or the keyboard may be gone.
         let old = std::mem::replace(&mut self.sheet, sheet);
+        self.kit.cards = cards(&self.sheet);
         let longer = old.height != self.sheet.height;
         if let Some(id) = &self.focus
             && self.sheet.find(id).is_none_or(|part| part.act.is_none())
@@ -588,6 +617,7 @@ impl Flyout {
             self.kit.theme = theme;
             self.kit.rem = self.style.rem;
             self.kit.glass = self.style.glass();
+            self.kit.adapts = self.style.adapts();
             self.kit.mover.animate = self.style.animations != Animations::None;
             let to = around(area, self.anchor.screen.scale);
             unsafe {
@@ -1375,7 +1405,9 @@ impl Flyout {
             };
             let place = self.on_screen(part.rect).map(|n| n.round() as i32);
             let text = match &part.look {
-                flyout::Look::Text { text, .. } | flyout::Look::Mark { text, .. } => json!(text),
+                flyout::Look::Text { text, .. }
+                | flyout::Look::Number { text, .. }
+                | flyout::Look::Mark { text, .. } => json!(text),
                 _ => Value::Null,
             };
             json!({"id": part.id, "name": part.name, "value": value, "text": text, "place": place})

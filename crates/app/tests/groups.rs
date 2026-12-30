@@ -253,7 +253,12 @@ fn groups_come_and_go_on_every_bar() {
     let at = |x, y| unsafe { WindowFromPoint(POINT { x, y }) };
     let middle = there[0][1] + there[0][3] / 2;
     for island in &there {
-        assert_eq!(at(island[0] + island[2] / 2, middle), input, "{island:?}");
+        let hit = at(island[0] + island[2] / 2, middle);
+        let mut class = [0; 80];
+        let length = unsafe { GetClassNameW(hit, &mut class) } as usize;
+        // What lay over it, if something did.
+        let class = String::from_utf16_lossy(&class[..length]);
+        assert_eq!(hit, input, "{island:?} {class}");
     }
     for two in there.windows(2) {
         assert_ne!(at((two[0][0] + two[0][2] + two[1][0]) / 2, middle), input);

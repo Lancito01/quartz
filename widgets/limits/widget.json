@@ -12,7 +12,6 @@
       { "pick": "ring", "of": [["each", "Each"], ["claude", "Claude"], ["codex", "Codex"], ["average", "Average"]], "label": "The bar shows" },
       { "pick": "count", "of": [["left", "Left"], ["used", "Used"]], "label": "Numbers are what's" },
       { "number": "low", "usual": 20, "min": 0, "max": 100, "step": 5, "unit": "points", "label": "Stands out with this left" },
-      { "toggle": "live", "on": true, "label": "Ask for live numbers", "note": "Starts Claude Code and Codex for a moment, when you open the panel" },
       { "button": "claudeCode", "says": "Disconnect", "label": "Claude Code", "note": "Through its status line, which still shows what it did" },
       { "toggle": "claudeApp", "on": true, "label": "Claude app", "note": "From the history of limits it keeps on this PC" },
       { "toggle": "codex", "on": true, "label": "Codex", "note": "From its logs on this PC, and nothing else in them" },

@@ -12,6 +12,8 @@ use crate::{
     track::{Track, TrackLook},
     view::{Kit, Label, Leaving, TabLook, Tabs, Tag, TagLook, place},
 };
+use quartz_core::color::Rgb;
+use quartz_core::line::Drain;
 use quartz_core::{
     arrangement::most_groups,
     equalizer::BARS,
@@ -34,8 +36,9 @@ use quartz_gfx::{
     outline::Shape,
     paint::{Icon, Painter},
 };
+use quartz_gfx::{outline, shapes::Drained};
 use quartz_platform::{
-    clock::ticks,
+    clock::{self, ticks},
     icons::{self, Of},
 };
 use std::collections::HashMap;
@@ -267,6 +270,8 @@ pub struct Bar {
     /// When each island last got another theme by that.
     shaded: Vec<f64>,
     parts: Vec<Part>,
+    /// The lines around islands for time that runs out: which island, and what each was drawn for.
+    drains: Vec<(usize, (Drain, f32, Rgb), Drained)>,
     warning: Option<Mark>,
     /// The island that's faded, and how opaque it is.
     faded: Option<(usize, f32)>,
@@ -303,6 +308,7 @@ impl Bar {
             glass: None,
             live: false,
             adapts: true,
+            inks: None,
         };
         let mut bar = Self {
             kit,
@@ -318,6 +324,7 @@ impl Bar {
             light: vec![None; most_groups()],
             shaded: vec![f64::NEG_INFINITY; most_groups()],
             parts: Vec::new(),
+            drains: Vec::new(),
             warning: None,
             faded: None,
             places: Places::default(),
@@ -346,6 +353,7 @@ impl Bar {
         self.kit.glass = (settings.skin == Skin::Glass).then_some(settings.glass.tint);
         self.kit.live = settings.glass.backdrop == Backdrop::Live;
         self.kit.adapts = settings.glass.adaptive_text;
+        self.kit.inks = settings.inks();
         self.kit.rem = settings.theme.font_size * scale;
         self.kit.ambient = settings.performance.animations == Animations::All;
         self.kit.mover.animate = settings.performance.animations != Animations::None;
@@ -380,6 +388,7 @@ impl Bar {
         self.leaving
             .add(&self.everything, old.cast()?, &self.kit.mover)?;
         (self.islands, self.parts) = (Vec::new(), Vec::new());
+        self.drains.clear();
         (self.warning, self.behind) = (None, None);
         self.show(state, here, &tables)
     }
@@ -494,6 +503,7 @@ impl Bar {
             (self.top, kit.height),
             shape,
         )?;
+        self.drains.retain(|drain| drain.0 != number);
         island.root.SetOpacity(0.0)?;
         kit.mover
             .ease(&island.root.cast()?, OPACITY, self.opacity(number), 0.2)?;
@@ -685,6 +695,7 @@ impl Bar {
             }
         }
         self.show_warning(state)?;
+        self.show_drains(state, here)?;
         for placed in self.places.items.clone() {
             match self.parts.iter().position(|part| part.item == placed.item) {
                 Some(index) => {
@@ -701,6 +712,58 @@ impl Bar {
                     }
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// A line around each island with a section that has time running out, which goes on by itself from then.
+    fn show_drains(&mut self, state: &State, here: &Here) -> Result<()> {
+        for number in 0..self.islands.len() {
+            let items = self.places.items.iter().filter(|one| one.island == number);
+            let wanted = items
+                .filter_map(|one| line(state, here, one.item)?.drain)
+                .next();
+            let wanted = wanted
+                .zip(self.places.islands[number])
+                .map(|(drain, span)| {
+                    let accent = self.theme(number).accent;
+                    (drain, span.width, accent)
+                });
+            let at = self.drains.iter().position(|one| one.0 == number);
+            if at.map(|at| self.drains[at].1) == wanted {
+                continue;
+            }
+            if let Some(at) = at {
+                let old = self.drains.remove(at).2;
+                if let Some(island) = &self.islands[number] {
+                    island.root.Children()?.Remove(&old.visual)?;
+                }
+            }
+            let Some(key @ (drain, width, accent)) = wanted else {
+                continue;
+            };
+            if self.islands[number].is_none() {
+                continue;
+            }
+            let (_, shape) = self.clothes(number)?;
+            let (painter, height) = (&self.kit.painter, self.kit.height);
+            let line = painter.px(2.0).round();
+            let below = self.settings.bar.direction == Edge::Bottom;
+            let (points, middle) = shape.ring(width, height, line / 2.0, below);
+            let path = outline::path(&painter.path(&points, false)?)?;
+            let flare = shape.flare;
+            let room = (-flare, width + 2.0 * flare, height);
+            let drawn = Drained::new(&self.kit.mover, &path, room, line, color(accent, 1.0))?;
+            let (gone, seconds) = drain.at(clock::unix_ms());
+            let long = points
+                .windows(2)
+                .map(|pair| (pair[1].X - pair[0].X).hypot(pair[1].Y - pair[0].Y))
+                .sum::<f32>();
+            drawn.run(&self.kit.mover, gone, seconds, (long / 2.0, middle))?;
+            if let Some(island) = &self.islands[number] {
+                island.root.Children()?.InsertAtTop(&drawn.visual)?;
+            }
+            self.drains.push((number, key, drawn));
         }
         Ok(())
     }

@@ -39,6 +39,8 @@ pub struct Point {
     pub below: bool,
 }
 
+/// How many points a corner is made of.
+const ARC: usize = 17;
 /// Farther away than any bar is wide.
 const FAR: f32 = 1e5;
 
@@ -62,8 +64,8 @@ impl Shape {
     fn end(&self, curved: bool, height: f32, out: f32) -> Vec<Vector2> {
         let mut points = Vec::new();
         let mut arc = |x: f32, y: f32, radius: f32, from: f32, to: f32| {
-            points.extend((0..=16u8).map(|i| {
-                let angle = (from + (to - from) * f32::from(i) / 16.0).to_radians();
+            points.extend((0..ARC as u8).map(|i| {
+                let angle = (from + (to - from) * f32::from(i) / (ARC - 1) as f32).to_radians();
                 Vector2 {
                     X: x + radius.max(0.0) * angle.cos(),
                     Y: y + radius.max(0.0) * angle.sin(),
@@ -125,6 +127,52 @@ impl Shape {
         }));
         points.extend(spike.iter().filter(|_| !below).flatten());
         self.turned(points, height)
+    }
+
+    /// A line just inside of what's seen of its outline, and how far along it the middle of the side away from the screen's
+    /// edge is, from 0 to 1. All around starts and ends in the middle of the side at that edge, which is the bottom if
+    /// `below`. One that hangs has no line along the screen: it starts and ends where it leaves that.
+    pub fn ring(&self, width: f32, height: f32, inset: f32, below: bool) -> (Vec<Vector2>, f32) {
+        let radius = (self.radius.min(height / 2.0) - inset).max(0.0) + inset;
+        let shape = Self { radius, ..*self };
+        let mut points = shape.points(width, height, -inset);
+        for point in &mut points {
+            // What hangs is turned already.
+            if below && self.edge.is_none() {
+                point.Y = height - point.Y;
+            }
+            point.Y = point.Y.clamp(inset, height - inset);
+        }
+        if self.edge.is_none() {
+            if let (Some(first), Some(last)) = (points.first(), points.last()) {
+                let middle = Vector2 {
+                    X: (first.X + last.X) / 2.0,
+                    Y: (first.Y + last.Y) / 2.0,
+                };
+                points.insert(0, middle);
+                points.push(middle);
+            }
+            return (points, 0.5);
+        }
+        // An end that's cut off is at the side of the screen.
+        if !self.curves[0] {
+            points.drain(..ARC);
+        }
+        if !self.curves[1] {
+            points.truncate(points.len() - ARC);
+        }
+        let (mut long, mut middle) = (0.0, None);
+        for pair in points.windows(2) {
+            let (from, to) = (pair[0], pair[1]);
+            let step = (to.X - from.X).hypot(to.Y - from.Y);
+            let across = from.X <= width / 2.0 && to.X >= width / 2.0 && to.X > from.X;
+            if across && middle.is_none() {
+                middle = Some(long + step * (width / 2.0 - from.X) / (to.X - from.X));
+            }
+            long += step;
+        }
+        let middle = middle.map_or(0.5, |middle| middle / long);
+        (points, middle)
     }
 
     /// Its left end, going on without end to the right, and its right end likewise, which starts at 0. Where the two overlap
@@ -213,6 +261,33 @@ mod tests {
                 let away = away.fold(f32::MAX, f32::min);
                 assert!((away - 5.0).abs() < 0.01, "{shape:?}: {away}");
             }
+        }
+    }
+
+    #[test]
+    fn a_ring_goes_all_around_from_the_middle_of_the_screen_side() {
+        for (below, side) in [(false, 1.0), (true, 39.0)] {
+            let (ring, middle) = Shape::rounded(20.0).ring(100.0, 40.0, 1.0, below);
+            for end in [ring[0], ring[ring.len() - 1]] {
+                assert_eq!((end.X, end.Y), (50.0, side));
+            }
+            assert_eq!(middle, 0.5);
+        }
+    }
+
+    #[test]
+    fn a_ring_leaves_out_the_screen_edge() {
+        for (edge, side) in [(Edge::Top, 1.0), (Edge::Bottom, 39.0)] {
+            let below = edge == Edge::Bottom;
+            let (ring, middle) = hanging(edge, [true; 2]).ring(100.0, 40.0, 1.0, below);
+            let (first, last) = (ring[0], ring[ring.len() - 1]);
+            assert_eq!((first.Y, last.Y), (side, side));
+            assert!(first.X < 0.0 && last.X > 100.0);
+            assert!((middle - 0.5).abs() < 0.001, "{middle}");
+            // With an end at the side of the screen it starts on the far side, and the middle is still in the middle.
+            let (cut, middle) = hanging(edge, [false, true]).ring(100.0, 40.0, 1.0, below);
+            assert_eq!((cut[0].Y, cut[0].X), (40.0 - side, 1.0));
+            assert!(middle < 0.4, "{middle}");
         }
     }
 

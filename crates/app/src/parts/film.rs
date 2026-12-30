@@ -405,6 +405,8 @@ mod tests {
                 rem: 14.0,
                 glass: None,
                 pictures: Default::default(),
+                adapts: None,
+                cards: Vec::new(),
             };
             let whole = Rect::new(0.0, 0.0, 340.0, 200.0);
             for (frames, line) in [(9, 49), (9, 0), (2, 7), (1, 2)] {

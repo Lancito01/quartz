@@ -5,7 +5,7 @@ pub use crate::arrangement::Arrangement;
 use crate::arrangement::{Side, from_before, without_gone, written};
 use crate::hidden::seen_sides;
 use crate::{
-    color::theme,
+    color::{Rgb, theme},
     colors::{self, Colors},
     keys::Bound,
     presets::{Palette, Picked, Theme},
@@ -827,6 +827,27 @@ impl Settings {
         self.theme_named(name.unwrap_or(&self.theme.preset))
     }
 
+    /// The palette's text colours for something light and for something dark behind: those of its two sides. The owner's
+    /// colour counts on a side that's ever shown, and the preset's own on one that isn't, as what was once tried there
+    /// and forgotten mustn't turn up. None for a palette with one side.
+    pub fn inks(&self) -> Option<(Rgb, Rgb)> {
+        let picked = self.theme.picked();
+        let text = |light| {
+            let name = picked.side(light)?;
+            let shown = self.adapts() || name == self.theme.preset;
+            let preset = || *theme(name).expect("a palette's");
+            Some(
+                if shown {
+                    self.theme_named(name)
+                } else {
+                    preset()
+                }
+                .text,
+            )
+        };
+        self.can_adapt().then(|| text(true).zip(text(false)))?
+    }
+
     /// Whether it goes by what's behind the bar, which only a palette with both sides can.
     pub fn adapts(&self) -> bool {
         self.theme.adaptive && self.can_adapt()
@@ -1080,6 +1101,23 @@ mod tests {
             );
         }
         assert_eq!(read("7").1.len(), 1);
+    }
+
+    #[test]
+    fn adaptive_text_turns_between_the_palettes_own_colours() {
+        let inks = |text: &str| Settings::read(text).0.inks();
+        let text = |name: &str| theme(name).unwrap().text;
+        let both = Some((text("catppuccin-latte"), text("catppuccin-frappe")));
+        // The same from either side of it, whether the islands adapt or not.
+        assert_eq!(inks(r#"{"theme":{"preset":"catppuccin-frappe"}}"#), both);
+        // The owner's own colour counts only on a side that's shown.
+        let own = |adaptive| {
+            inks(&format!(
+                r##"{{"theme":{{"preset":"nord","adaptive":{adaptive},"colors":{{"nord-light":{{"text":"#102030"}}}}}}}}"##
+            ))
+        };
+        assert_eq!(own(false), Some((text("nord-light"), text("nord"))));
+        assert_eq!(own(true), Some((Rgb(0x102030), text("nord"))));
     }
 
     #[test]

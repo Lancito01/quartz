@@ -12,10 +12,10 @@ use windows::{
     Win32::{
         Foundation::{E_BOUNDS, E_INVALIDARG},
         Graphics::Direct2D::{
-            CLSID_D2D1ColorMatrix, CLSID_D2D1Composite, CLSID_D2D1Flood, CLSID_D2D1GaussianBlur,
-            CLSID_D2D1Saturation,
+            CLSID_D2D1Blend, CLSID_D2D1ColorMatrix, CLSID_D2D1Composite, CLSID_D2D1Flood,
+            CLSID_D2D1GaussianBlur, CLSID_D2D1Saturation,
             Common::{
-                D2D1_COMPOSITE_MODE, D2D1_COMPOSITE_MODE_DESTINATION_IN,
+                D2D1_BLEND_MODE_MULTIPLY, D2D1_COMPOSITE_MODE, D2D1_COMPOSITE_MODE_DESTINATION_IN,
                 D2D1_COMPOSITE_MODE_SOURCE_OVER,
             },
         },
@@ -146,6 +146,12 @@ fn composite(below: Source, above: Source, mode: D2D1_COMPOSITE_MODE) -> Result<
         vec![number(mode.0 as u32)?],
         vec![below, above],
     )
+}
+
+/// The one times the other, channel by channel.
+pub fn times(one: Source, other: Source) -> Result<Source> {
+    let mode = number(D2D1_BLEND_MODE_MULTIPLY.0 as u32)?;
+    node(CLSID_D2D1Blend, vec![mode], vec![one, other])
 }
 
 pub fn over(below: Source, above: Source) -> Result<Source> {

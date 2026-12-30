@@ -98,8 +98,6 @@ pub struct Shown {
     pub settings: Settings,
     /// Whether the main bar shows the light side of the palette, which this window goes along with.
     pub light: Option<bool>,
-    /// How light it is behind this window, where that's watched.
-    pub behind: Option<f32>,
     /// What's wrong with the file.
     pub problem: Option<String>,
     /// The value and the name of each monitor.
@@ -326,6 +324,8 @@ struct Frame {
     header: ContainerVisual,
     /// The colour over the glass.
     ground: windows::UI::Composition::CompositionColorBrush,
+    /// What the glass behind is held to, where it is glass.
+    cap: Option<(u8, bool)>,
     bead: Round,
     tabs: Vec<Tab>,
 }
@@ -530,40 +530,6 @@ impl Builder<'_> {
         self.write(&visual, text, (size, bold), rgb, (x, y), align)?;
         into.Children()?.InsertAtTop(&visual)?;
         Ok(visual)
-    }
-
-    /// How wide a text is.
-    pub fn width(&self, text: &str, size: f32, bold: bool) -> f32 {
-        let laid = self.painter.text(text, size, bold);
-        laid.map_or(0.0, |laid| laid.width / self.painter.scale)
-    }
-
-    /// A triangle `tall` that points up at `tip`.
-    pub fn arrow(
-        &self,
-        into: &ContainerVisual,
-        (x, y): (f32, f32),
-        tall: f32,
-        rgb: Rgb,
-    ) -> Result<()> {
-        let size = self.px(tall);
-        let surface = self.painter.surface(2.0 * size, size, |canvas| {
-            let point = |x, y| Vector2 { X: x, Y: y };
-            let corners = [point(size, 0.0), point(2.0 * size, size), point(0.0, size)];
-            canvas.fill(&corners, rgb, 1.0)
-        })?;
-        let visual = self.mover.compositor.CreateSpriteVisual()?;
-        visual.SetBrush(&self.painter.brush(&surface)?)?;
-        visual.SetSize(Vector2 {
-            X: 2.0 * size,
-            Y: size,
-        })?;
-        visual.SetOffset(Vector3 {
-            X: self.px(x) - size,
-            Y: self.px(y),
-            Z: 0.0,
-        })?;
-        into.Children()?.InsertAtTop(&visual)
     }
 
     pub fn icon(
@@ -942,7 +908,6 @@ impl Panel {
             return self.rebuild();
         }
         if rows(&before.settings) != rows(&self.shown.settings)
-            || before.hard() != self.shown.hard()
             || (&before.monitors, &before.drives) != (&self.shown.monitors, &self.shown.drives)
             || before.buttons != self.shown.buttons
             || before.hints != self.shown.hints
@@ -1898,7 +1863,7 @@ impl Panel {
         let tip = self.tip.as_ref().and_then(|(_, tip)| tip.as_ref());
         let greyed = self.shown.hints.iter().filter(|hint| hint.off);
         let greyed: Vec<_> = greyed.map(|hint| hint.path).collect();
-        json!({"window": self.window.0 as isize, "drawn": drawn, "bar": bar, "groups": map.map(Map::groups), "pill": map.and_then(Map::pill), "tip": tip.map(|tip| &tip.text), "greyed": greyed, "hard": self.shown.hard(), "question": self.question_text(), "recording": recording, "keys": keys, "page": pages()[self.index].id, "picked": self.picked, "place": self.shown.place_id(), "dragging": self.drag.as_ref().is_some_and(|drag| drag.over.is_some()), "problem": self.shown.problem, "scroll": scroll, "places": places})
+        json!({"window": self.window.0 as isize, "drawn": drawn, "bar": bar, "groups": map.map(Map::groups), "pill": map.and_then(Map::pill), "tip": tip.map(|tip| &tip.text), "greyed": greyed, "cap": self.frame.cap.map(|cap| cap.0), "question": self.question_text(), "recording": recording, "keys": keys, "page": pages()[self.index].id, "picked": self.picked, "place": self.shown.place_id(), "dragging": self.drag.as_ref().is_some_and(|drag| drag.over.is_some()), "problem": self.shown.problem, "scroll": scroll, "places": places})
     }
 }
 
@@ -2035,75 +2000,43 @@ fn lay_out(painter: &Painter, shown: &Shown, (index, picked): (usize, Item)) -> 
             .text(text, size, bold)
             .map_or(0.0, |text| text.width / painter.scale)
     };
-    let mut all = layout(index, picked, &shown.settings, &measure, &|control| {
+    layout(index, picked, &shown.settings, &measure, &|control| {
         names(control, shown)
-    });
-    if shown.hard() {
-        make_room(&mut all);
-    }
-    all
+    })
 }
 
-/// How much room what's said under the Tint takes.
-const SAID: f32 = 40.0;
-
-/// Moves all that's under the Tint down, for something to be said there.
-fn make_room(all: &mut Layout) {
-    let Some(tint) = all
-        .rows
-        .iter()
-        .position(|place| place.row.path == "glass.tint")
-    else {
-        return;
-    };
-    let under = all.rows[tint].whole.bottom();
-    let down = |rect: &mut Rect| {
-        if rect.y >= under - 0.5 {
-            rect.y += SAID;
+/// What's behind the window, with what's bright pulled down as far as its texts need, or for a light theme what's dark
+/// pushed up. Along a curve, so that what never was in the way stays about as it is, and keeps its shades: cut off at a
+/// grey it turns into flat patches.
+fn glass(
+    compositor: &windows::UI::Composition::Compositor,
+    cap: Option<(u8, bool)>,
+) -> Result<windows::UI::Composition::CompositionBrush> {
+    // A light theme's is the same upside down.
+    let flipped = |effect| effects::level(effect, (-1.0, 1.0));
+    // Twice over for the curve, as a part of an effect can't be in two places.
+    let through = || {
+        let effect = effects::saturate(effects::input("behind")?, 1.5)?;
+        match cap {
+            Some((_, false)) => flipped(effect),
+            _ => Ok(effect),
         }
     };
-    for (number, place) in all.rows.iter_mut().enumerate() {
-        if number <= tint {
-            continue;
-        }
-        down(&mut place.whole);
-        down(&mut place.control);
-        place.options.iter_mut().for_each(down);
-        for at in [&mut place.label, &mut place.note].into_iter().flatten() {
-            at.1 += SAID;
-        }
-    }
-    for well in &mut all.wells {
-        if well.y < under && well.bottom() >= under - 0.5 {
-            well.height += SAID;
-        } else {
-            down(well);
+    let mut effect = through()?;
+    if let Some((level, from_above)) = cap {
+        let grey = f32::from(level) / 255.0;
+        // What white comes down to, and how much of what's near black is left. Much more than twice `most`, and
+        // white would come out darker than light greys do.
+        let most = if from_above { grey } else { 1.0 - grey };
+        let least = (2.3 * most).min(1.0);
+        let share = effects::level(through()?, (most - least, least))?;
+        effect = effects::times(effect, share)?;
+        if !from_above {
+            effect = flipped(effect)?;
         }
     }
-    for title in all.titles.iter_mut().filter(|title| title.2 >= under - 0.5) {
-        title.2 += SAID;
-    }
-    all.height += SAID;
-}
-
-/// A bubble under the Tint that says to raise it, with an arrow up at it. It's solid, to be read over anything.
-fn say_tint(build: &Builder, body: &ContainerVisual, place: &RowPlace) -> Result<()> {
-    const TEXT_HERE: &str = "Hard to read over this? Raise the Tint.";
-    const ARROW: f32 = 7.0;
-    let theme = build.theme;
-    let wide = build.width(TEXT_HERE, TEXT, true) + 28.0;
-    let under = place.whole.bottom();
-    let middle = place.control.x + place.control.width / 2.0;
-    // Under the middle of the slider, unless that would leave the card.
-    let x = (middle - wide / 2.0)
-        .min(place.whole.end() - wide)
-        .max(place.control.x);
-    let bubble = Rect::new(x, under + ARROW, wide, SAID - ARROW - 7.0);
-    build.arrow(body, (middle, under), ARROW + 1.0, theme.warning())?;
-    build.round(body, bubble, 10.0, theme.warning(), 1.0)?;
-    let at = (x + wide / 2.0, bubble.y + bubble.height / 2.0);
-    build.text(body, TEXT_HERE, (TEXT, true), theme.bg, at, 0.5)?;
-    Ok(())
+    let behind = compositor.CreateHostBackdropBrush()?.cast()?;
+    effects::brush(compositor, &effect, &[("behind", &behind)])?.cast()
 }
 
 impl Frame {
@@ -2157,16 +2090,9 @@ fn open(
         visual.SetBrush(&brush)?;
         root.Children()?.InsertAtTop(&visual)
     };
+    let cap = shown.cap();
     if shown.is_glass() {
-        let effect = effects::saturate(effects::input("behind")?, 1.5)?;
-        back(
-            effects::brush(
-                compositor,
-                &effect,
-                &[("behind", &compositor.CreateHostBackdropBrush()?.cast()?)],
-            )?
-            .cast()?,
-        )?;
+        back(glass(compositor, cap)?)?;
     }
     let ground = compositor.CreateColorBrushWithColor(shown.ground())?;
     back(ground.cast()?)?;
@@ -2289,6 +2215,7 @@ fn open(
         pages,
         header,
         ground,
+        cap,
         bead,
         tabs,
     };
@@ -2508,9 +2435,6 @@ fn fill(
                 }
             }
             Control::Number { .. } => {
-                if row.path == "glass.tint" && shown.hard() {
-                    say_tint(build, body, place)?;
-                }
                 let value = value.as_f64().unwrap_or_default();
                 let x = row.control.part(value) as f32 * rect.width;
                 build.round(
@@ -2783,7 +2707,6 @@ mod tests {
                     place: 0,
                     tiling,
                     problem: Some("long ".repeat(80)),
-                    behind: None,
                     monitors,
                     drives,
                 }

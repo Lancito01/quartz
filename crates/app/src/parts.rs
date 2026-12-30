@@ -5,7 +5,7 @@ mod film;
 
 use crate::{
     typing,
-    view::{FADE, Leaving, place},
+    view::{FADE, Glass, Leaving, place},
 };
 use quartz_core::{
     color::{Rgb, held_back},
@@ -24,6 +24,7 @@ use quartz_gfx::{
     shapes::Round,
 };
 use quartz_platform::image::{self, Picture};
+use std::time::Instant;
 use std::{collections::HashMap, sync::Arc};
 use windows::UI::{
     Color,
@@ -53,6 +54,10 @@ pub struct Kit {
     /// The tint of the glass behind, if it isn't a plain colour.
     pub glass: Option<f32>,
     pub pictures: Pictures,
+    /// What plain texts and icons turn light or dark by, if they do.
+    pub adapts: Option<Glass>,
+    /// The cards with a cover on the flyout. What's on one stays as it is: the cover is held back for the theme's text.
+    pub cards: Vec<Rect>,
 }
 
 /// How long the light of a click takes to spread, and to go out.
@@ -100,6 +105,10 @@ enum Face {
     Field(Typed),
     /// A film with a line that can be dragged.
     Film(film::Scrub),
+    /// How full it is, if anything is, and when that last changed.
+    Meter(Option<Round>, Instant),
+    /// What's written, and each letter's window with what rolls in it.
+    Number(String, Vec<ContainerVisual>),
 }
 
 /// How far a wave has flowed, which gets going and stops as a cover does.
@@ -141,6 +150,61 @@ struct Chip {
     said: String,
     /// At 100% scaling.
     size: (f32, f32),
+}
+
+/// How long a digit takes to roll to the next.
+const ROLL: f64 = 0.35;
+
+/// What has to stay the same for the digits to stay where they are.
+fn shape_of(number: &str) -> String {
+    let digit = |c: char| if c.is_ascii_digit() { '0' } else { c };
+    number.chars().map(digit).collect()
+}
+
+/// A letter of a number, in a room as wide as `wide` pixels.
+fn letter(
+    kit: &Kit,
+    letter: char,
+    size: f32,
+    rgb: Rgb,
+    wide: f32,
+    at: Rect,
+) -> Result<ContainerVisual> {
+    let strip = kit.mover.compositor.CreateContainerVisual()?;
+    let room = Rect::new(0.0, 0.0, wide / kit.painter.scale, at.height);
+    let drawn = kit.text(&strip, &letter.to_string(), (size, true), rgb, (room, 0.5))?;
+    kit.turn(&drawn, rgb, at)?;
+    Ok(strip)
+}
+
+/// Each letter in a window of its own, the digits all as wide as each other, so that none moves as they change.
+fn number(
+    kit: &Kit,
+    root: &ContainerVisual,
+    text: &str,
+    size: f32,
+    rgb: Rgb,
+    at: Rect,
+) -> Result<Vec<ContainerVisual>> {
+    let digit = kit.painter.text("0", size, true)?.width;
+    let mut x = 0.0;
+    let mut cells = Vec::new();
+    for one in text.chars() {
+        let wide = match one.is_ascii_digit() {
+            true => digit,
+            false => kit.painter.text(&one.to_string(), size, true)?.width,
+        }
+        .ceil();
+        let cell = kit.mover.compositor.CreateContainerVisual()?;
+        place(&cell.cast()?, x, 0.0, wide, kit.px(at.height))?;
+        cell.SetClip(&kit.mover.compositor.CreateInsetClip()?)?;
+        cell.Children()?
+            .InsertAtTop(&letter(kit, one, size, rgb, wide, at)?)?;
+        root.Children()?.InsertAtTop(&cell)?;
+        cells.push(cell);
+        x += wide;
+    }
+    Ok(cells)
 }
 
 /// The width of a bead of the wave, and how tall it is far from the value and at it, by the font size.
@@ -230,6 +294,25 @@ impl Kit {
         ink.on(&self.theme, &grounds(&self.theme, self.glass))
     }
 
+    /// Turns what's drawn in a text's colour by what's behind it, if it's on the bare glass. `at` is the part it's in.
+    fn turn(&self, visual: &SpriteVisual, rgb: Rgb, at: Rect) -> Result<()> {
+        let Some(glass) = self.adapts else {
+            return Ok(());
+        };
+        let quiet = rgb != self.theme.text && rgb == self.ink(Ink::Quiet);
+        let (x, y) = (at.x + at.width / 2.0, at.y + at.height / 2.0);
+        if (rgb != self.theme.text && !quiet) || self.cards.iter().any(|card| card.contains(x, y)) {
+            return Ok(());
+        }
+        let on = (&self.mover.compositor, self.painter.scale);
+        visual.SetBrush(&glass.adapted(on, &self.theme, &visual.Brush()?, false)?)?;
+        // The two colours are those of loud texts.
+        if quiet {
+            visual.SetOpacity(0.72)?;
+        }
+        Ok(())
+    }
+
     fn round(
         &self,
         into: &ContainerVisual,
@@ -299,7 +382,7 @@ impl Kit {
         (x, y): (f32, f32),
         size: f32,
         rgb: Rgb,
-    ) -> Result<()> {
+    ) -> Result<SpriteVisual> {
         let visual = self.mover.compositor.CreateSpriteVisual()?;
         let size = self.px(size);
         let surface = self
@@ -307,7 +390,8 @@ impl Kit {
             .surface(size, size, |canvas| canvas.icon(icon, 0.0, 0.0, size, rgb))?;
         visual.SetBrush(&self.painter.brush(&surface)?)?;
         place(&visual.cast()?, self.px(x), self.px(y), size, size)?;
-        into.Children()?.InsertAtTop(&visual)
+        into.Children()?.InsertAtTop(&visual)?;
+        Ok(visual)
     }
 
     fn picture(
@@ -392,13 +476,19 @@ impl Kit {
     }
 
     /// Goes back and forth if there isn't room for all of it.
-    fn title(&self, into: &ContainerVisual, text: &str, size: f32, whole: Rect) -> Result<()> {
+    fn title(
+        &self,
+        into: &ContainerVisual,
+        text: &str,
+        size: f32,
+        (whole, at): (Rect, Rect),
+    ) -> Result<()> {
         let laid = self.painter.text(text, size, true)?;
         let over = laid.width - self.px(whole.width);
         let ink = self.ink(Ink::Text);
         if over <= 1.0 || !self.mover.animate {
-            self.text(into, text, (size, true), ink, (whole, 0.0))?;
-            return Ok(());
+            let words = self.text(into, text, (size, true), ink, (whole, 0.0))?;
+            return self.turn(&words, ink, at);
         }
         let window = self.mover.compositor.CreateContainerVisual()?;
         window.SetSize(Vector2 {
@@ -410,6 +500,7 @@ impl Kit {
         visual.SetBrush(&self.painter.text_brush(&laid, ink)?)?;
         let y = ((self.px(whole.height) - laid.height) / 2.0).round();
         place(&visual.cast()?, 0.0, y, laid.width, laid.height)?;
+        self.turn(&visual, ink, at)?;
         scroll(&visual.cast()?, X, over, &self.mover)?;
         window.Children()?.InsertAtTop(&visual)?;
         into.Children()?.InsertAtTop(&window)
@@ -459,7 +550,13 @@ impl Kit {
     }
 
     /// Paints a sign in the middle of a box of this size, over what was there.
-    fn sign(&self, into: &ContainerVisual, sign: Sign, side: f32, rgb: Rgb) -> Result<()> {
+    fn sign(
+        &self,
+        into: &ContainerVisual,
+        sign: Sign,
+        side: f32,
+        rgb: Rgb,
+    ) -> Result<SpriteVisual> {
         into.Children()?.RemoveAll()?;
         let size = SIGN * side;
         let at = (side - size) / 2.0;
@@ -521,15 +618,45 @@ impl View {
         {
             let whole = Rect::new(0.0, 0.0, part.rect.width, part.rect.height);
             self.root.Children()?.RemoveAll()?;
-            kit.text(
-                &self.root,
-                text,
-                (*size, *bold),
-                kit.ink(*ink),
-                (whole, *align),
-            )?;
+            let rgb = kit.ink(*ink);
+            let words = kit.text(&self.root, text, (*size, *bold), rgb, (whole, *align))?;
+            kit.turn(&words, rgb, part.rect)?;
         }
         self.repaint_icon(kit, &part)?;
+        if let (Look::Number { text, size, ink }, Face::Number(said, cells)) =
+            (&part.look, &mut self.face)
+            && text != said
+        {
+            let rgb = kit.ink(*ink);
+            // Another shape of number is written anew.
+            if shape_of(text) != shape_of(said) {
+                self.root.Children()?.RemoveAll()?;
+                *cells = number(kit, &self.root, text, *size, rgb, part.rect)?;
+            } else {
+                let high = kit.px(part.rect.height);
+                for ((cell, new), old) in cells.iter().zip(text.chars()).zip(said.chars()) {
+                    if new != old {
+                        let strips = cell.Children()?;
+                        // Only the one that's there goes on: what rolled out before is gone.
+                        let before: ContainerVisual =
+                            cell.Children()?.First()?.Current()?.cast()?;
+                        strips.RemoveAll()?;
+                        strips.InsertAtTop(&before)?;
+                        let wide = cell.Size()?.X;
+                        let after = letter(kit, new, *size, rgb, wide, part.rect)?;
+                        after.SetOffset(Vector3 {
+                            X: 0.0,
+                            Y: -high,
+                            Z: 0.0,
+                        })?;
+                        strips.InsertAtTop(&after)?;
+                        mover.ease(&after.cast()?, h!("Offset.Y"), 0.0, ROLL)?;
+                        mover.ease(&before.cast()?, h!("Offset.Y"), high, ROLL)?;
+                    }
+                }
+            }
+            said.clone_from(text);
+        }
         if let (Look::Flow { moving }, Face::Line(.., Some(run))) = (&part.look, &mut self.face) {
             run.go(kit, *moving)?;
         }
@@ -544,9 +671,23 @@ impl View {
                     self.root.Children()?.RemoveAll()?;
                     graph(kit, &self.root, whole, lines, *mirrored, by)?;
                 }
-                (Look::Meter { .. }, _) => {
-                    self.root.Children()?.RemoveAll()?;
-                    paint(kit, &self.root, &part)?;
+                (Look::Meter { share, ink }, Look::Meter { share: old, .. }) => {
+                    if let Face::Meter(Some(full), at) = &mut self.face
+                        && *share > 0.0
+                    {
+                        let wide = kit.px((share * whole.width).clamp(whole.height, whole.width));
+                        // One that's counting goes on at an even pace until the next one is due.
+                        if share > old && (0.5..1.6).contains(&at.elapsed().as_secs_f64()) {
+                            full.glide(wide, 1.0, mover)?;
+                        } else {
+                            full.stretch(wide, mover)?;
+                        }
+                        full.paint(color(ink.of(&kit.theme), 1.0), mover)?;
+                        *at = Instant::now();
+                    } else {
+                        self.root.Children()?.RemoveAll()?;
+                        self.face = paint(kit, &self.root, &part)?;
+                    }
                 }
                 _ => {}
             }
@@ -884,13 +1025,19 @@ fn field(kit: &Kit, root: &ContainerVisual, part: &Part, scroll: f32) -> Result<
     let room = whole.width - 2.0 * around;
     if text.is_empty() {
         let rect = Rect::new(around, 0.0, room, whole.height);
-        kit.text(root, hint, (*size, false), kit.ink(Ink::Quiet), (rect, 0.0))?;
+        let rgb = kit.ink(Ink::Quiet);
+        let words = kit.text(root, hint, (*size, false), rgb, (rect, 0.0))?;
+        kit.turn(&words, rgb, part.rect)?;
     }
     let (wide, tall) = (kit.px(room), kit.px(whole.height));
     let line = typing::Line::new(&kit.painter, text, (*size, false), *caret, (wide, scroll))?;
     let words = kit.mover.compositor.CreateSpriteVisual()?;
     let ink = kit.ink(Ink::Text);
     words.SetBrush(&line.paint(&kit.painter, (wide, tall), ink, kit.theme.accent)?)?;
+    // While someone types there, the caret and what's selected have to stay in step with it.
+    if caret.is_none() {
+        kit.turn(&words, ink, part.rect)?;
+    }
     place(&words.cast()?, kit.px(around), 0.0, wide, tall)?;
     root.Children()?.InsertAtTop(&words)?;
     if caret.is_some() {
@@ -982,7 +1129,9 @@ fn paint(kit: &Kit, root: &ContainerVisual, part: &Part) -> Result<Face> {
                     place(&visual.cast()?, x, y, side, side)?;
                     root.Children()?.InsertAtTop(&visual)?;
                 }
-                None => kit.icon(root, Icon::Window, at, size, theme.process)?,
+                None => {
+                    kit.icon(root, Icon::Window, at, size, theme.process)?;
+                }
             }
             Face::Over(light)
         }
@@ -1021,7 +1170,9 @@ fn paint(kit: &Kit, root: &ContainerVisual, part: &Part) -> Result<Face> {
                     place(&visual.cast()?, at, at, size, size)?;
                     root.Children()?.InsertAtTop(&visual)?;
                 }
-                None => kit.icon(root, Icon::Music, (at, at), size, theme.accent)?,
+                None => {
+                    kit.icon(root, Icon::Music, (at, at), size, theme.accent)?;
+                }
             }
             Face::Still
         }
@@ -1030,7 +1181,10 @@ fn paint(kit: &Kit, root: &ContainerVisual, part: &Part) -> Result<Face> {
             let ground = kit.round_of(root, whole, radius, colors[0])?;
             let on = kit.mover.compositor.CreateContainerVisual()?;
             root.Children()?.InsertAtTop(&on)?;
-            kit.sign(&on, *sign, whole.width, ink)?;
+            let drawn = kit.sign(&on, *sign, whole.width, ink)?;
+            if matches!(plate, Plate::Bare | Plate::Soft) {
+                kit.turn(&drawn, ink, part.rect)?;
+            }
             Face::Lit(ground, colors)
         }
         Look::Row { text, size, ink } => {
@@ -1038,7 +1192,9 @@ fn paint(kit: &Kit, root: &ContainerVisual, part: &Part) -> Result<Face> {
             let around = 0.4 * kit.rem;
             let rect = Rect::new(around, 0.0, whole.width - 2.0 * around, whole.height);
             let align = if is_from_right(text) { 1.0 } else { 0.0 };
-            kit.text(root, text, (*size, false), kit.ink(*ink), (rect, align))?;
+            let rgb = kit.ink(*ink);
+            let words = kit.text(root, text, (*size, false), rgb, (rect, align))?;
+            kit.turn(&words, rgb, part.rect)?;
             Face::Over(light)
         }
         Look::Field { .. } => field(kit, root, part, 0.0)?,
@@ -1072,7 +1228,7 @@ fn paint(kit: &Kit, root: &ContainerVisual, part: &Part) -> Result<Face> {
             Face::Over(kit.round(root, *lights, radius, (theme.text, 0.0))?)
         }
         Look::Title { text, size } => {
-            kit.title(root, text, *size, whole)?;
+            kit.title(root, text, *size, (whole, part.rect))?;
             Face::Still
         }
         Look::Text {
@@ -1082,7 +1238,9 @@ fn paint(kit: &Kit, root: &ContainerVisual, part: &Part) -> Result<Face> {
             ink,
             align,
         } => {
-            kit.text(root, text, (*size, *bold), kit.ink(*ink), (whole, *align))?;
+            let rgb = kit.ink(*ink);
+            let words = kit.text(root, text, (*size, *bold), rgb, (whole, *align))?;
+            kit.turn(&words, rgb, part.rect)?;
             Face::Still
         }
         Look::Button { sign, label, lit } => {
@@ -1104,11 +1262,13 @@ fn paint(kit: &Kit, root: &ContainerVisual, part: &Part) -> Result<Face> {
             let x = (whole.width - size - gap - words) / 2.0;
             if let Some(sign) = sign {
                 let y = (whole.height - size) / 2.0;
-                kit.icon(root, icon_of(*sign), (x, y), size, ink)?;
+                let drawn = kit.icon(root, icon_of(*sign), (x, y), size, ink)?;
+                kit.turn(&drawn, ink, part.rect)?;
             }
             let rect = Rect::new(x + size + gap, 0.0, words + 2.0, whole.height);
             if !label.is_empty() {
-                kit.text(root, label, (small, true), ink, (rect, 0.0))?;
+                let words = kit.text(root, label, (small, true), ink, (rect, 0.0))?;
+                kit.turn(&words, ink, part.rect)?;
             }
             Face::Lit(ground, parts.map(|part| color(rgb, part)))
         }
@@ -1173,12 +1333,17 @@ fn paint(kit: &Kit, root: &ContainerVisual, part: &Part) -> Result<Face> {
         }
         Look::Meter { share, ink } => {
             kit.round(root, whole, radius, (theme.text, TRACK))?;
-            if *share > 0.0 {
+            let full = (*share > 0.0).then(|| {
                 let wide = (share * whole.width).clamp(whole.height, whole.width);
                 let full = Rect::new(0.0, 0.0, wide, whole.height);
-                kit.round(root, full, radius, (ink.of(&theme), 1.0))?;
-            }
-            Face::Still
+                kit.round(root, full, radius, (ink.of(&theme), 1.0))
+            });
+            Face::Meter(full.transpose()?, Instant::now())
+        }
+        Look::Number { text, size, ink } => {
+            let rgb = kit.ink(*ink);
+            let cells = number(kit, root, text, *size, rgb, part.rect)?;
+            Face::Number(text.clone(), cells)
         }
         Look::Graph { lines, mirrored } => {
             graph(kit, root, whole, lines, *mirrored, 0.0)?;
@@ -1187,7 +1352,9 @@ fn paint(kit: &Kit, root: &ContainerVisual, part: &Part) -> Result<Face> {
         Look::Symbol { symbol, ink } => {
             let size = whole.width.min(whole.height);
             let at = ((whole.width - size) / 2.0, (whole.height - size) / 2.0);
-            kit.icon(root, crate::view::symbol(*symbol), at, size, ink.of(&theme))?;
+            let rgb = ink.of(&theme);
+            let drawn = kit.icon(root, crate::view::symbol(*symbol), at, size, rgb)?;
+            kit.turn(&drawn, rgb, part.rect)?;
             Face::Still
         }
         Look::Range {
@@ -1896,6 +2063,13 @@ mod tests {
                 theme: kit.theme,
                 rem: 14.0,
                 glass: kit.glass.map(|_| 0.9),
+                // Turned by what's behind wherever it's glass, so that all of that is made here too.
+                adapts: kit.glass.map(|tint| Glass {
+                    tint: Some(tint),
+                    live: true,
+                    inks: None,
+                }),
+                cards: Vec::new(),
                 // Of the other player, neither can be found.
                 pictures: ["cover a", "icon a"]
                     .map(|key| (key.into(), Arc::new(picture.clone())))

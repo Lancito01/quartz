@@ -14,8 +14,8 @@ use quartz_gfx::{
     paint::{Icon, Painter},
 };
 use windows::UI::Composition::{
-    CompositionBrush, CompositionColorBrush, CompositionPropertySet, ContainerVisual, SpriteVisual,
-    Visual, VisualCollection,
+    CompositionBorderMode, CompositionBrush, CompositionColorBrush, CompositionPropertySet,
+    Compositor, ContainerVisual, SpriteVisual, Visual, VisualCollection,
 };
 use windows_core::{Interface, Result, h};
 use windows_numerics::{Vector2, Vector3};
@@ -37,6 +37,8 @@ pub struct Kit {
     pub live: bool,
     /// Whether texts turn light or dark by what's behind them.
     pub adapts: bool,
+    /// The palette's own dark and light text, where it has both. Those are what texts turn between.
+    pub inks: Option<(Rgb, Rgb)>,
 }
 
 impl Kit {
@@ -55,26 +57,54 @@ impl Kit {
 
     /// The same whether that's been turned off or not, as the music's is.
     pub fn adapted(&self, shape: &CompositionBrush, covered: bool) -> Result<CompositionBrush> {
-        if !covered && self.glass.is_none() {
+        let glass = Glass {
+            tint: self.glass,
+            live: self.live,
+            inks: self.inks,
+        };
+        let scale = self.painter.scale;
+        glass.adapted((&self.mover.compositor, scale), &self.theme, shape, covered)
+    }
+}
+
+/// What's behind something drawn, as far as turning its colour by that goes.
+#[derive(Clone, Copy)]
+pub struct Glass {
+    /// The tint, if it's glass.
+    pub tint: Option<f32>,
+    /// Whether it shows the windows behind, and not only the wallpaper.
+    pub live: bool,
+    pub inks: Option<(Rgb, Rgb)>,
+}
+
+impl Glass {
+    /// `shape` in whichever of a dark and a light colour reads there. See `Kit::readable`.
+    pub fn adapted(
+        &self,
+        (compositor, scale): (&Compositor, f32),
+        theme: &Theme,
+        shape: &CompositionBrush,
+        covered: bool,
+    ) -> Result<CompositionBrush> {
+        if !covered && self.tint.is_none() {
             return Ok(shape.clone());
         }
-        let theme = self.theme;
         let (black, white) = (Rgb(0), Rgb(0xffffff));
-        let (dark, light) = if theme.is_dark() {
-            (theme.bg.mix(black, 0.6), theme.text.mix(white, 0.5))
-        } else {
-            (theme.text.mix(black, 0.5), white)
-        };
-        if !covered && self.glass.is_some_and(|tint| is_steady(&theme, tint)) {
+        let (dark, light) = self.inks.unwrap_or_else(|| {
+            if theme.is_dark() {
+                (theme.bg.mix(black, 0.6), theme.text.mix(white, 0.5))
+            } else {
+                (theme.text.mix(black, 0.5), white)
+            }
+        });
+        if !covered && self.tint.is_some_and(|tint| is_steady(theme, tint)) {
             let ink = if theme.is_dark() { light } else { dark };
-            let compositor = &self.mover.compositor;
             let brush = compositor.CreateMaskBrush()?;
             brush.SetSource(&compositor.CreateColorBrushWithColor(color(ink, 1.0))?)?;
             brush.SetMask(shape)?;
             return brush.cast();
         }
-        let compositor = &self.mover.compositor;
-        let (behind, soft) = match self.glass.filter(|_| self.live && !covered) {
+        let (behind, soft) = match self.tint.filter(|_| self.live && !covered) {
             Some(tint) => {
                 let glass = effects::live(effects::input("behind")?)?;
                 let behind = compositor.CreateHostBackdropBrush()?;
@@ -82,7 +112,7 @@ impl Kit {
             }
             None => {
                 let there = effects::over(effects::fill(theme.bg)?, effects::input("behind")?)?;
-                let soft = effects::blur(there, 1.5 * self.painter.scale)?;
+                let soft = effects::blur(there, 1.5 * scale)?;
                 (compositor.CreateBackdropBrush()?, soft)
             }
         };
@@ -137,6 +167,8 @@ impl Kit {
         };
         let holder = compositor.CreateContainerVisual()?;
         holder.SetSize(size)?;
+        // It's in no tree to take that from, and what's curved would have steps at its edges.
+        holder.SetBorderMode(CompositionBorderMode::Soft)?;
         let surface = compositor.CreateVisualSurface()?;
         surface.SetSourceVisual(&holder)?;
         surface.SetSourceSize(size)?;
@@ -748,6 +780,7 @@ pub mod tests {
                 glass: glass.then_some(0.25),
                 live: glass,
                 adapts: true,
+                inks: None,
             };
             run(&kit, &root, &mut leaving);
             // As the program does after every message. Thousands of visuals left there take seconds to drop.

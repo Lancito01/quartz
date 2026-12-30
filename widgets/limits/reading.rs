@@ -2,10 +2,7 @@
 //! thread sleeps until one of their folders changes, and rests while nothing shows any of it. Of what it reads, only the
 //! limits stay.
 
-use super::{
-    account::{Account, Limit, Org, claude, claude_app, codex, codex_account, keep, merge, own},
-    live::{self, Program},
-};
+use super::account::{Account, Limit, Org, claude, claude_app, codex, codex_account, merge, own};
 use quartz_widget::{
     given::Address,
     json,
@@ -62,8 +59,6 @@ pub struct Folders {
     pub codex: Option<PathBuf>,
     /// Where our status line for Claude Code leaves what it's told.
     pub claude_code: PathBuf,
-    /// The programs that can be asked, in the order of `Program::ALL`.
-    pub programs: [Option<PathBuf>; 2],
 }
 
 /// What to look at.
@@ -71,8 +66,6 @@ pub struct Folders {
 pub struct Look {
     pub claude_app: bool,
     pub codex: bool,
-    /// Whether the programs themselves are asked.
-    pub live: bool,
     pub file: Option<PathBuf>,
     pub address: Option<Address>,
 }
@@ -192,8 +185,7 @@ fn watch(reader: &mut Reader, rx: &Receiver<Message>, bell: &Bell, report: &dyn 
         };
         tell(reader.known(look));
         // That can take a while.
-        // Both are asked, whatever the first says.
-        if reader.ask(look) | reader.ask_programs(look) {
+        if reader.ask(look) {
             tell(reader.known(look));
         }
         let handles: Vec<_> = std::iter::once(bell.0)
@@ -354,17 +346,7 @@ enum Problem {
     Wrong(String),
 }
 
-/// What one of the programs said when asked, and when that was. It's asked once, and then only when someone looks closely,
-/// as it takes a lot of memory for a moment.
-#[derive(Default)]
-struct Asked {
-    limits: Vec<Limit>,
-    at: Option<Instant>,
-    soon: bool,
-}
-
 struct Reader {
-    programs: [Asked; 2],
     folders: Folders,
     log: Box<dyn Fn(String)>,
     app: Kept<Vec<Org>>,
@@ -387,7 +369,6 @@ struct Reader {
 impl Reader {
     fn new(folders: Folders, log: Box<dyn Fn(String)>) -> Self {
         Self {
-            programs: Default::default(),
             folders,
             log,
             app: Kept::new(),
@@ -410,47 +391,6 @@ impl Reader {
             .asked
             .as_ref()
             .is_some_and(|(_, at)| at.elapsed() >= ASK_AGAIN);
-        for asked in &mut self.programs {
-            asked.soon = asked.at.is_some_and(|at| at.elapsed() >= ASK_AGAIN);
-        }
-    }
-
-    /// The one to ask, if it's to be asked at all.
-    fn program(&self, look: &Look, program: Program) -> Option<&Path> {
-        let wanted = look.live && (program != Program::Codex || look.codex);
-        self.folders.programs[program as usize]
-            .as_deref()
-            .filter(|_| wanted)
-    }
-
-    /// Whether any was asked.
-    fn ask_programs(&mut self, look: &Look) -> bool {
-        let mut any = false;
-        for program in Program::ALL {
-            let at = program as usize;
-            let Some(path) = self.program(look, program).map(Path::to_owned) else {
-                self.programs[at] = Asked::default();
-                continue;
-            };
-            let asked = &self.programs[at];
-            if asked.at.is_some() && !asked.soon {
-                continue;
-            }
-            // Our own folder, which has nothing that changes what they do.
-            let answer = live::ask(program, &path, &self.folders.claude_code, now());
-            let asked = &mut self.programs[at];
-            (asked.at, asked.soon) = (Some(Instant::now()), false);
-            let why = match answer {
-                Ok(limits) => {
-                    asked.limits = limits;
-                    None
-                }
-                Err(why) => Some(why),
-            };
-            self.say(program.name(), why);
-            any = true;
-        }
-        any
     }
 
     fn app_folders(&self) -> Vec<PathBuf> {
@@ -648,11 +588,9 @@ impl Reader {
 
     fn known(&self, look: &Look) -> Known {
         let orgs: &[Org] = if look.claude_app { &self.app.said } else { &[] };
-        let [claude_said, codex_said] = &self.programs;
-        let code = keep(&self.code.said, claude_said.limits.clone(), now());
-        let mut all = claude(orgs, &code);
+        let mut all = claude(orgs, &self.code.said);
         let logs = self.logs.values().map(|(_, limits)| limits.clone());
-        all.extend(codex_account(logs.chain([codex_said.limits.clone()])));
+        all.extend(codex_account(logs));
         all.extend(self.file.said.iter().chain(&self.answer).cloned());
         let problem = |name| self.problems.get(name).cloned();
         Known {

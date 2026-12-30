@@ -346,7 +346,11 @@ impl Shown<'_> {
             ..part(
                 &format!("{id} left"),
                 Rect::new(x, over.bottom(), wide, 1.9 * rem),
-                bold(&left, BIG * rem, if lit { Ink::Text } else { ink }),
+                Look::Number {
+                    text: left.clone(),
+                    size: BIG * rem,
+                    ink: if lit { Ink::Text } else { ink },
+                },
             )
         });
         let left = time::seconds(run.left(self.now.at)) * time::SECOND;

@@ -28,6 +28,32 @@ pub struct Line {
     /// On a ground of their own. They stay however little room there is, so only a built-in one has any.
     pub signs: Vec<Symbol>,
     pub pill: Option<Pill>,
+    /// Time that runs out, shown as a line around the whole group it's in.
+    #[serde(default)]
+    pub drain: Option<Drain>,
+}
+
+/// How much of a time is left, which Quartz draws by itself as it goes on.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Drain {
+    /// Running: when it's over, in Unix milliseconds, and how long it all takes.
+    Until { end: i64, length: i64 },
+    /// Standing still with this much of it over, from 0 to 1.
+    Still(f32),
+}
+
+impl Drain {
+    /// How much is over at `now`, and how many seconds the rest takes while it runs.
+    pub fn at(self, now: i64) -> (f32, Option<f64>) {
+        match self {
+            Self::Until { end, length } => {
+                let left = (end - now).clamp(0, length.max(1));
+                let gone = 1.0 - left as f32 / length.max(1) as f32;
+                (gone, Some(left as f64 / 1000.0))
+            }
+            Self::Still(gone) => (gone.clamp(0.0, 1.0), None),
+        }
+    }
 }
 
 /// What runs, or is about to start. It goes when it's tight.
@@ -73,6 +99,18 @@ impl Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_runs_out_goes_on_by_itself() {
+        let drain = Drain::Until {
+            end: 10_000,
+            length: 8_000,
+        };
+        assert_eq!(drain.at(2_000), (0.0, Some(8.0)));
+        assert_eq!(drain.at(6_000), (0.5, Some(4.0)));
+        assert_eq!(drain.at(11_000), (1.0, Some(0.0)));
+        assert_eq!(Drain::Still(0.25).at(0), (0.25, None));
+    }
 
     #[test]
     fn numbers_alone_move_nothing() {

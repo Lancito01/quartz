@@ -555,64 +555,6 @@ pub fn codex_account(limits: impl IntoIterator<Item = Vec<Limit>>) -> Option<Acc
     Some(one)
 }
 
-// Asked of the programs themselves -----------------------------------------------------------------------------------------
-
-/// What Claude Code answers when asked for its usage.
-pub fn claude_live(given: &Value, now: i64) -> Vec<Limit> {
-    let all = given["rate_limits"]["limits"].as_array().into_iter().flatten();
-    all.filter_map(|one| {
-        let (label, minutes) = match one["group"].as_str()? {
-            "session" => (HOURS_5.to_owned(), 300),
-            "weekly" => (WEEK.to_owned(), 10080),
-            _ => return None,
-        };
-        let scope = &one["scope"];
-        let of = scope["model"]["display_name"]
-            .as_str()
-            .or_else(|| scope["surface"].as_str());
-        // One of something that has no name can't be told from the plan's own.
-        if !scope.is_null() && of.is_none() {
-            return None;
-        }
-        Some(Limit {
-            label: of.map_or(label.clone(), |of| format!("{label}, {of}")),
-            used: percent(one["percent"].as_f64()?)?,
-            resets: one["resets_at"].as_str().and_then(moment),
-            minutes: Some(minutes),
-            at: now,
-        })
-    })
-    .collect()
-}
-
-/// What Codex's app server answers to `account/rateLimits/read`.
-pub fn codex_live(given: &Value, now: i64) -> Vec<Limit> {
-    let by_id = given["rateLimitsByLimitId"].as_object();
-    let all: Vec<_> = match by_id.filter(|all| !all.is_empty()) {
-        Some(all) => all.iter().map(|(id, one)| (id.as_str(), one)).collect(),
-        None => vec![("codex", &given["rateLimits"])],
-    };
-    let mut limits = Vec::new();
-    for (id, one) in all {
-        let of = (id != "codex").then(|| one["limitName"].as_str().unwrap_or(id));
-        for window in [&one["primary"], &one["secondary"]] {
-            let Some(used) = window["usedPercent"].as_f64().and_then(percent) else {
-                continue;
-            };
-            let minutes = window["windowDurationMins"].as_i64();
-            let long = long(minutes);
-            limits.push(Limit {
-                label: of.map_or(long.clone(), |of| format!("{of}, {}", long.to_lowercase())),
-                used,
-                resets: window["resetsAt"].as_i64(),
-                minutes,
-                at: now,
-            });
-        }
-    }
-    limits
-}
-
 // The owner's own file or address -------------------------------------------------------------------------------------------
 
 /// Limits in a file or from an address of the owner's: an object, a list of them, or `{"accounts": [..]}`. `at` is when it was
@@ -1299,37 +1241,6 @@ mod tests {
         assert_eq!(shown(Show::Codex), [one("Codex", 70)]);
         assert_eq!(shown(Show::Average), [one("Average", 50)]);
         assert!(rings(&all[..1], Show::Codex, T, 20.0).is_empty());
-    }
-
-    #[test]
-    fn the_programs_answers_are_read() {
-        let claude = json!({"rate_limits": {"limits": [
-            {"group": "session", "percent": 30, "resets_at": "2027-01-15T08:00:00.5+00:00", "scope": null},
-            {"group": "weekly", "percent": 71, "resets_at": null, "scope": null},
-            {"group": "weekly", "percent": 5, "scope": {"model": {"display_name": "Opus"}}},
-            {"group": "weekly", "percent": 5, "scope": {"other": 1}},
-            {"group": "new", "percent": 5},
-        ]}});
-        assert_eq!(
-            claude_live(&claude, T),
-            [
-                limit(HOURS_5, 30.0, Some(T), Some(300), T),
-                limit(WEEK, 71.0, None, Some(10080), T),
-                limit("Week, Opus", 5.0, None, Some(10080), T),
-            ]
-        );
-        let window = |used, minutes| json!({"usedPercent": used, "windowDurationMins": minutes, "resetsAt": T});
-        let own = json!({"primary": window(12, 300), "secondary": window(6, 10080)});
-        let both = [
-            limit(HOURS_5, 12.0, Some(T), Some(300), T),
-            limit(WEEK, 6.0, Some(T), Some(10080), T),
-        ];
-        assert_eq!(codex_live(&json!({"rateLimits": own}), T), both);
-        let by_id = json!({"rateLimitsByLimitId": {"codex": own, "m": {"limitName": "Small", "primary": window(1, 300)}}});
-        let all = codex_live(&by_id, T);
-        assert_eq!(all[..2], both);
-        assert_eq!(all[2], limit("Small, 5 hours", 1.0, Some(T), Some(300), T));
-        assert_eq!(claude_live(&json!({}), T).len() + codex_live(&json!({}), T).len(), 0);
     }
 
     #[test]

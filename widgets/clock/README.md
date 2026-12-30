@@ -1,11 +1,15 @@
 # Clock
 
 On the bar: the time, with the date while there's room, dots, a sign while a program listens or looks through a camera, and a
-pill for what runs (timer, focus) or begins within the hour. Middle button: pause or go on with the pill; wheel: another pill.
+pill for what runs (timer, focus) or begins within the hour. Middle button: on a lit "is over" pill (also when joined) dismiss it, else pause or go on with the pill; wheel: another pill.
 Flyout, "Home": the calendar with one's own events and those of `.ics` calendars, the to-do list, cards of others (the player),
 timers, focus, who uses the microphone or a camera. Keys (Settings): open, timer, focus. `quartz timer 5m Tea` starts a timer.
 
 Options: `clock.<name>`, and `home.<name>` for the panel, from when that was a section of its own.
+
+A timer or round that ends rings until its lit pill is dismissed or the panel is used. `home.border` draws a line around the
+group that runs down with what the pill has (several timers: the one that ends first, or that the wheel turned to);
+`home.pill` off keeps the pill off the bar until it's over.
 
 Kept in `home.json` (`keeps`), which it reads and writes by itself: changes of other programs are merged, a file that can't be
 read is copied to `home.json.wrong-N` first. What's written there is never logged nor in `status`, which has counts.

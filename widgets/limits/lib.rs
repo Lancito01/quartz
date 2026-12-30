@@ -4,13 +4,11 @@
 pub mod account;
 pub mod claude_code;
 pub mod command;
-pub mod live;
 pub mod reading;
 pub mod status_line;
 
 use account::{Account, Maker, Ring, Show, Style};
 use claude_code::ClaudeCode;
-use live::Program;
 use quartz_widget::{
     Done, Face, Host, Input, News, Ringed, Symbol, Widget,
     flyout::Sheet,
@@ -33,7 +31,6 @@ pub struct Plans {
     host: Host,
     claude_app: bool,
     codex: bool,
-    live: bool,
     show: Show,
     file: String,
     address: String,
@@ -65,7 +62,6 @@ pub fn make(host: Host) -> Plans {
         host,
         claude_app: true,
         codex: true,
-        live: true,
         show: Show::Each,
         file: String::new(),
         address: String::new(),
@@ -103,11 +99,6 @@ fn homes(real: bool, kept: PathBuf) -> Homes {
             claude_apps: under("LOCALAPPDATA", "Claude-Data").into_iter().collect(),
             codex: set("CODEX_HOME").or_else(|| under("USERPROFILE", ".codex")),
             claude_code: kept.clone(),
-            programs: Program::ALL.map(|program| {
-                let path = std::env::var_os("PATH").unwrap_or_default();
-                let local = under("USERPROFILE", ".local").map(|folder| folder.join("bin"));
-                program.find(std::env::split_paths(&path).chain(local))
-            }),
         };
         let claude = set("CLAUDE_CONFIG_DIR").or_else(|| under("USERPROFILE", ".claude"));
         (claude, folders)
@@ -119,8 +110,6 @@ fn homes(real: bool, kept: PathBuf) -> Homes {
             claude_apps: under("claude-data").into_iter().collect(),
             codex: under("codex"),
             claude_code: kept.clone(),
-            // Only stand-ins, never the real ones.
-            programs: Program::ALL.map(|program| program.find(under("programs"))),
         };
         (under("claude"), folders)
     };
@@ -174,7 +163,6 @@ impl Plans {
         let wanted = wanted.then(|| Look {
             claude_app: self.claude_app,
             codex: self.codex,
-            live: self.live,
             file: given::path(&self.file)
                 .ok()
                 .flatten()
@@ -254,7 +242,6 @@ impl Widget for Plans {
     fn options(&mut self, options: &Value) {
         self.claude_app = options["claudeApp"] == true;
         self.codex = options["codex"] == true;
-        self.live = options["live"] == true;
         self.show = Show::named(options["ring"].as_str().unwrap_or_default());
         self.file = options["file"].as_str().unwrap_or_default().to_owned();
         self.address = options["address"].as_str().unwrap_or_default().to_owned();

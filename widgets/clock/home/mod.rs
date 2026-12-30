@@ -39,6 +39,10 @@ pub struct Home {
     pub todo: bool,
     /// When a timer or a round ends, and when an event begins.
     pub sound: bool,
+    /// What runs is said on the bar, and not only once it's over.
+    pub pill: bool,
+    /// A line around the clock's group that runs down with a timer or a round.
+    pub border: bool,
     /// Which programs use the microphone or a camera.
     pub capture: bool,
     /// Names of those that aren't said on the bar, with `;` between.
@@ -62,6 +66,8 @@ impl Default for Home {
             focus: true,
             todo: true,
             sound: true,
+            pill: true,
+            border: false,
             capture: true,
             capture_quiet: String::new(),
             work: 25.0,
@@ -511,6 +517,15 @@ impl State {
         self.seen = ended.map(|timer| timer.id).collect();
         self.over = None;
         lit
+    }
+
+    /// The alert for this one isn't wanted: a timer goes, and focus is only no longer lit.
+    pub fn dismiss(&mut self, key: Key) {
+        match key {
+            Key::Timer(id) => self.timers.retain(|timer| timer.id != id),
+            Key::Focus => self.over = None,
+            Key::Event(_) => {}
+        }
     }
 
     /// The panel closed: what was seen to have ended goes. True if there was any.

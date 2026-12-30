@@ -1154,6 +1154,16 @@ impl Places {
             .copied()
             .find(|placed| placed.item == item)
     }
+
+    /// Whose pill is at `x`, measured from the start of the bar.
+    pub fn pill_at(&self, x: f32) -> Option<Item> {
+        self.lines.iter().find_map(|(item, line)| {
+            let placed = self.item(*item)?;
+            let island = self.islands[placed.island]?;
+            let inside = x - island.x - placed.span.x;
+            line.pill?.contains(inside).then_some(*item)
+        })
+    }
 }
 
 #[cfg(test)]

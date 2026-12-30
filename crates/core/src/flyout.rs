@@ -218,6 +218,12 @@ pub enum Look {
         key: String,
         hint: bool,
     },
+    /// Bold digits that each roll to the next one when they change, as on a slot machine. From the left.
+    Number {
+        text: String,
+        size: f32,
+        ink: Ink,
+    },
     /// Fills its place, with round corners.
     Picture {
         key: String,
@@ -366,6 +372,12 @@ impl Look {
                 }
                 *self == other
             }
+            (
+                Self::Number { size, ink, .. },
+                Self::Number {
+                    size: s, ink: i, ..
+                },
+            ) => size == s && ink == i,
             (Self::Icon { .. }, Self::Icon { .. }) => true,
             // Or the wave would start over at each pause.
             (Self::Flow { .. }, Self::Flow { .. }) => true,

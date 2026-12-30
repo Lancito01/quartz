@@ -1775,6 +1775,23 @@ fn the_clock_and_the_music_join_and_clear_glass_is_clear() {
         });
         assert!(status["flyout"].is_null());
     }
+    // With a timer's alert there, the music still pauses, and only a click on the alert's pill dismisses it.
+    assert!(bar.ask(&["timer", "1s", "Egg"]).0);
+    bar.until("it over", |s| s["clock"]["lit"] == true);
+    let status = bar.settled();
+    bar.picture("alert");
+    post(bar.input(), WM_MBUTTONDOWN, 0, (title, 20));
+    let paused = json!(vec!["keys.playPause"; 3]);
+    let status_after = bar.until("the music", |s| s["pretended"] == paused);
+    assert_eq!(status_after["clock"]["lit"], true);
+    // It's the last thing of the clock's.
+    let items = status["items"].as_array().unwrap();
+    let clock = items.iter().find(|item| item["item"] == "clock").unwrap();
+    let half = clock["width"].as_f64().unwrap() as i32 / 2;
+    let on_pill = bar.middle(Some("clock")).0 + half - 20 - numbers(&status["window"])[0];
+    post(bar.input(), WM_MBUTTONDOWN, 0, (on_pill, 20));
+    let status = bar.until("it dismissed", |s| s["clock"]["lit"] == false);
+    assert_eq!(status["pretended"], paused);
     // The wheel goes to another player from either, as they're one.
     for (count, name) in ["clock", "media"].into_iter().enumerate() {
         let x = match name {
@@ -1784,7 +1801,7 @@ fn the_clock_and_the_music_join_and_clear_glass_is_clear() {
         post(bar.input(), WM_MOUSEMOVE, 0, (x, 20));
         post(bar.input(), WM_MOUSEWHEEL, 120 << 16, (x, 20));
         bar.until(&format!("another player from the {name}"), |s| {
-            s["pretended"][count + 2] == "another player"
+            s["pretended"][count + 3] == "another player"
         });
     }
     // In the center they're one, whichever it's set for.

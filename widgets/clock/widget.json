@@ -59,6 +59,18 @@
           "note": "When a timer or round ends, or an event begins"
         },
         {
+          "toggle": "home.pill",
+          "on": true,
+          "label": "Running time on the bar",
+          "note": "Off, a timer or round shows there only once it's over"
+        },
+        {
+          "toggle": "home.border",
+          "on": false,
+          "label": "Countdown border",
+          "note": "A line around the clock's group that runs down with a timer or round"
+        },
+        {
           "toggle": "home.capture",
           "on": true,
           "label": "Microphone and camera in use",

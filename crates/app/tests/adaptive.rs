@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Running, alone, handle, numbers};
+use common::{Running, alone, click_at, handle, numbers};
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
@@ -453,52 +453,29 @@ fn text_reads_over_what_is_behind_it() {
     let island = numbers(&status["islands"][clock["island"].as_u64().unwrap() as usize]);
     let [start, width] = ["x", "width"].map(|key| clock[key].as_f64().unwrap() as i32);
     let (x, y, height) = (island[0] + start, island[1] + 6, island[3] - 12);
-    // The darkest and the lightest there.
-    let ends = || unsafe {
-        let screen = GetDC(None);
-        let memory = CreateCompatibleDC(Some(screen));
-        let picture = CreateCompatibleBitmap(screen, width, height);
-        let before = SelectObject(memory, picture.into());
-        BitBlt(memory, 0, 0, width, height, Some(screen), x, y, SRCCOPY).unwrap();
-        SelectObject(memory, before);
-        let mut about = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: width,
-                biHeight: height,
-                biPlanes: 1,
-                biBitCount: 32,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut pixels = vec![[0u8; 4]; (width * height) as usize];
-        let into = Some(pixels.as_mut_ptr().cast());
-        let lines = height as u32;
-        GetDIBits(memory, picture, 0, lines, into, &mut about, DIB_RGB_COLORS);
-        let greys = pixels.iter().map(|pixel| i32::from(pixel[1]));
-        let ends = greys.fold((255, 0), |ends, grey| (ends.0.min(grey), ends.1.max(grey)));
-        _ = DeleteObject(picture.into());
-        _ = DeleteDC(memory);
-        ReleaseDC(None, screen);
-        ends
-    };
     for tint in ["0", "0.2", "0.5"] {
         bar.set("glass.tint", tint);
         for (grey, case) in [(LIGHT, "light"), (DARK, "dark")] {
             page.all(grey);
             std::thread::sleep(Duration::from_millis(900));
-            let (darkest, lightest) = ends();
+            let (darkest, lightest) = ends(x, y, width, height);
             println!("tint {tint} over {case}: {darkest} to {lightest}");
-            assert!(lightest - darkest > 90, "{tint} {case}");
+            // Half tinted over something light is a mid grey, which the palette's colours stand out less from than black.
+            let least = if (tint, case) == ("0.5", "light") {
+                50
+            } else {
+                90
+            };
+            assert!(lightest - darkest > least, "{tint} {case}");
             if case == "dark" {
                 assert!(
                     lightest > 190 && darkest < 60,
                     "{tint}: {darkest}, {lightest}"
                 );
             } else if tint != "0.5" {
+                // The palette's own dark text, which isn't black.
                 assert!(
-                    darkest < 60 && lightest > 150,
+                    darkest < 100 && lightest > 150,
                     "{tint}: {darkest}, {lightest}"
                 );
             }
@@ -506,6 +483,74 @@ fn text_reads_over_what_is_behind_it() {
         }
     }
     assert!(!bar.log().contains("failed"), "{}", bar.log());
+}
+
+/// However clear the bar, what's behind the settings window shows no lighter than its texts can be read over.
+#[test]
+fn clear_glass_behind_the_window_is_held_back() {
+    let _alone = alone();
+    let bar = Running::start(9, &[("QUARTZ_PRETEND", "pointer")]);
+    bar.until("the islands", |s| {
+        s["islands"].as_array().is_some_and(|i| !i.is_empty())
+    });
+    bar.set("theme.preset", "catppuccin-mocha");
+    bar.set("skin", "glass");
+    bar.set("glass.tint", "0");
+    assert!(bar.ask(&["settings"]).0);
+    bar.until("held", |s| s["settings"]["cap"].is_u64());
+    let window = bar.settings();
+    let mut at = RECT::default();
+    let how = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    unsafe {
+        SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, how).unwrap();
+        GetWindowRect(window, &mut at).unwrap();
+    }
+    let page = Page::open(at, window);
+    // In the margin, where there's only the window's ground.
+    let ground = |grey| {
+        page.all(grey);
+        std::thread::sleep(Duration::from_millis(900));
+        unsafe {
+            let screen = GetDC(None);
+            let pixel = GetPixel(screen, at.left + 6, (at.top + at.bottom) / 2);
+            ReleaseDC(None, screen);
+            (pixel.0 >> 8) & 0xff
+        }
+    };
+    let (light, dark) = (ground(LIGHT), ground(DARK));
+    println!("{light} over light, {dark} over dark");
+    // What's dark is all but left as it is.
+    assert!(
+        light < 150 && (DARK - 3..40).contains(&dark),
+        "{light} over light, {dark} over dark"
+    );
+    page.all(LIGHT);
+    bar.settings_picture("over-light");
+    // Which leaves it under the page.
+    unsafe { SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, how).unwrap() };
+    // Every step of the tint does something, the same way all along.
+    let mut before = u32::MAX;
+    for tint in ["0", "0.3", "0.6", "1"] {
+        bar.set("glass.tint", tint);
+        // The window takes a moment to follow, sometimes more than a second.
+        let since = Instant::now();
+        let mut now = ground(LIGHT);
+        while now + 5 >= before && since.elapsed() < Duration::from_secs(5) {
+            now = ground(LIGHT);
+        }
+        assert!(now + 5 < before, "{tint}: {now} after {before}");
+        before = now;
+    }
+    // A light palette is held from the other side.
+    bar.set("glass.tint", "0");
+    let dark = bar.status()["settings"]["cap"].clone();
+    bar.set("theme.preset", "catppuccin-latte");
+    bar.until("from below", |s| {
+        s["settings"]["cap"].is_u64() && s["settings"]["cap"] != dark
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    page.all(DARK);
+    bar.settings_picture("over-dark");
 }
 
 /// A window is pulled away from the bar and put back at once, with another one under it. Neither draws itself for that.
@@ -798,5 +843,98 @@ fn groups_change_together_and_nothing_piles_up() {
     recording.finish();
     println!("{changes} changes, at most {most} fading out");
     assert!(changes > 25 && most == 0, "{changes}, {most}");
+    assert!(!bar.log().contains("failed"), "{}", bar.log());
+}
+
+/// The darkest and the lightest on this part of the screen.
+fn ends(x: i32, y: i32, width: i32, height: i32) -> (i32, i32) {
+    unsafe {
+        let screen = GetDC(None);
+        let memory = CreateCompatibleDC(Some(screen));
+        let picture = CreateCompatibleBitmap(screen, width, height);
+        let before = SelectObject(memory, picture.into());
+        BitBlt(memory, 0, 0, width, height, Some(screen), x, y, SRCCOPY).unwrap();
+        SelectObject(memory, before);
+        let mut about = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: height,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = vec![[0u8; 4]; (width * height) as usize];
+        let into = Some(pixels.as_mut_ptr().cast());
+        let lines = height as u32;
+        GetDIBits(memory, picture, 0, lines, into, &mut about, DIB_RGB_COLORS);
+        let greys = pixels.iter().map(|pixel| i32::from(pixel[1]));
+        let ends = greys.fold((255, 0), |ends, grey| (ends.0.min(grey), ends.1.max(grey)));
+        _ = DeleteObject(picture.into());
+        _ = DeleteDC(memory);
+        ReleaseDC(None, screen);
+        ends
+    }
+}
+
+/// A flyout's texts turn by what's behind them like the bar's, unless that's off.
+#[test]
+fn a_flyout_reads_over_what_is_behind_it() {
+    let _alone = alone();
+    let bar = Running::start(21, &[("QUARTZ_PRETEND", "pointer")]);
+    bar.until("the islands", |s| {
+        s["islands"].as_array().is_some_and(|i| i.len() == 2)
+    });
+    bar.set("theme.preset", "catppuccin-mocha");
+    bar.set("glass.tint", "0");
+    assert!(bar.ask(&["skin", "glass"]).0);
+    bar.settled();
+    let (x, _) = bar.middle(Some("cpu"));
+    let left = numbers(&bar.status()["window"])[0];
+    click_at(bar.input(), x - left, 20);
+    bar.until("the flyout", |s| !s["flyout"].is_null());
+    let status = bar.settled();
+    let flyout = &status["flyout"];
+    let [left, top, wide, tall] = numbers(&flyout["place"]);
+    let rect = RECT {
+        left: left - 40,
+        top: top - 20,
+        right: left + wide + 40,
+        bottom: top + tall + 40,
+    };
+    let page = Page::open(rect, handle(&flyout["handle"]));
+    // Its name, which is a text on nothing but the glass.
+    let parts = flyout["parts"].as_array().unwrap();
+    let title = parts.iter().find(|part| part["name"] == "Processor");
+    let [x, y, width, height] = numbers(&title.unwrap_or_else(|| panic!("{parts:#?}"))["place"]);
+    let seen = |case: &str, grey| {
+        page.all(grey);
+        std::thread::sleep(Duration::from_millis(900));
+        let ends = ends(x, y, width, height);
+        println!("{case}: {ends:?}");
+        if let Some(folder) = std::env::var_os("TEST_PICTURES") {
+            let name = format!("a_flyout_reads_over_what_is_behind_it--{case}.png");
+            let shot = std::process::Command::new("pwsh")
+                .args(["-NoProfile", "-File"])
+                .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/shot.ps1"))
+                .arg(std::path::PathBuf::from(folder).join(name))
+                .args(["-X", &left.to_string(), "-Y", &top.to_string()])
+                .args(["-Width", &wide.to_string(), "-Height", &tall.to_string()])
+                .status();
+            assert!(shot.unwrap().success());
+        }
+        ends
+    };
+    // The palette's dark text over something light, and its light one over something dark.
+    let (darkest, _) = seen("light", LIGHT);
+    assert!(darkest < 100, "over light: {darkest}");
+    let (_, lightest) = seen("dark", DARK);
+    assert!(lightest > 190, "over dark: {lightest}");
+    bar.set("glass.adaptiveText", "false");
+    bar.settled();
+    let (darkest, _) = seen("off", LIGHT);
+    assert!(darkest > 150, "turned off: {darkest}");
     assert!(!bar.log().contains("failed"), "{}", bar.log());
 }

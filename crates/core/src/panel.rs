@@ -1008,6 +1008,8 @@ mod tests {
                 "home.focus",
                 "home.todo",
                 "home.sound",
+                "home.pill",
+                "home.border",
                 "home.capture",
                 "home.captureQuiet",
                 "home.work",

@@ -15,13 +15,13 @@ use calendar::{Calendar, FirstDay};
 use diary::Diary;
 use does::{Does, finish};
 use home::{
-    Desk, Do, End, Home, Key, Now, Phase, Pill as Runs, Run, State, Which, desk,
+    Desk, Do, Home,Key, Now, Phase, Pill as Runs, Run, State, Which, desk,
     sheet::{Shown, row_of, todo_of},
     time,
 };
 use kept::Kept;
 use quartz_widget::{
-    Combo, Day, Done, Face, Host, Input, Keeps, Line, News, Nudge, Pill, Rect, Room, Symbol, Widget, field,
+    Combo, Day, Done, Drain, Face, Host, Input, Keeps, Line, News, Nudge, Pill, Rect, Room, Symbol, Widget, field,
     flyout::{Part, Role, Sheet},
     json::{self, Map, Value, json},
     lay,
@@ -39,8 +39,6 @@ use used::{Used, Users};
 const SET: i64 = 2000;
 /// What ended or began longer ago than this makes no sound, in seconds.
 const FRESH: i64 = 60;
-/// What ended longer ago is told with the time.
-const LONG_AGO: i64 = 60_000;
 /// How long until the file is tried again that couldn't be written.
 const AGAIN: i64 = 3000;
 
@@ -95,8 +93,8 @@ pub struct Clock {
     turned: Option<Key>,
     /// The time and how long the PC was on when that was looked at last.
     looked: Option<(i64, i64)>,
-    /// What ended that couldn't be told yet.
-    owed: Vec<End>,
+    /// Whether the sound of something that ended is going on.
+    ringing: bool,
     /// What would have sounded in a test, and until when the calendars were looked at for that.
     sounded: Vec<Chime>,
     heard: Option<i64>,
@@ -124,7 +122,7 @@ pub fn make(host: Host) -> Clock {
         next: None,
         turned: None,
         looked: None,
-        owed: Vec::new(),
+        ringing: false,
         sounded: Vec::new(),
         heard: None,
         cuts: false,
@@ -227,16 +225,34 @@ impl Clock {
         changed |= !ends.is_empty();
         // Not for what ended while the PC slept, or before the bar was started.
         if ends.iter().any(|end| now.at - end.at < FRESH * 1000) {
-            self.sound(Chime::Ended);
-        }
-        // The panel says it itself.
-        if self.open {
-            self.owed.clear();
-        } else {
-            self.owed.extend(ends);
+            self.ring();
         }
         if changed || self.kept.behind {
             self.save();
+        }
+    }
+
+    /// Until what ended is seen or dismissed. In a test it's only written down.
+    fn ring(&mut self) {
+        if !self.home.sound {
+            return;
+        }
+        self.ringing = true;
+        if self.host.is_real() {
+            chime::ring(Chime::Ended);
+        } else {
+            self.sounded.push(Chime::Ended);
+        }
+    }
+
+    /// Ends that once there's nothing left to ring for, or nobody could dismiss it.
+    fn hush(&mut self) {
+        let wanted = self.home.sound && self.state.is_lit() && (self.on_bar || self.open);
+        if self.ringing && !wanted {
+            self.ringing = false;
+            if self.host.is_real() {
+                chime::stop();
+            }
         }
     }
 
@@ -252,8 +268,23 @@ impl Clock {
         }
     }
 
+    /// How the time of what's on the pill runs out. Nothing once it has.
+    fn drain(&self, key: Key) -> Option<Drain> {
+        let (run, length) = match key {
+            Key::Focus => self.state.focus.map(|focus| (focus.run, focus.length))?,
+            Key::Timer(id) => self.state.timer(id).map(|timer| (timer.run, timer.length))?,
+            Key::Event(_) => return None,
+        };
+        match run {
+            Run::Ends(end) => Some(Drain::Until { end, length }),
+            Run::Left(left) => Some(Drain::Still(1.0 - left as f32 / length.max(1) as f32)),
+            Run::Ended(_) => None,
+        }
+    }
+
     /// Puts on the bar what there is now, and works out when that's something else.
     fn go_on(&mut self) {
+        self.hush();
         let now = clock::unix_ms();
         let shown = self.on_bar || self.open;
         // What's on today and tomorrow, and what the clock here shows.
@@ -263,7 +294,8 @@ impl Clock {
         let events = self.home.events.then(|| self.diary.events(&self.state.events, days)).flatten();
         if let Some(all) = &events {
             let since = self.heard.replace(here).unwrap_or(here).max(here - FRESH);
-            if events::begins(all, since, here) {
+            // It would end the ringing.
+            if events::begins(all, since, here) && !self.ringing {
                 self.sound(Chime::Begins);
             }
         }
@@ -272,9 +304,13 @@ impl Clock {
             let (entry, minutes) = events::soon(events.as_ref()?, here)?;
             Some(Runs::event(entry.start, &entry.title, minutes))
         });
+        // Without it a timer or a round is only said once it's over. Events are another matter.
+        let said = runs.as_ref().is_some_and(|runs| {
+            self.home.pill || runs.lit || matches!(runs.key, Key::Event(_))
+        });
         let second = match &runs {
             _ if self.open => self.state.next_second(now, None),
-            Some(runs) if self.on_bar => self.state.next_second(now, Some(runs.key)),
+            Some(runs) if self.on_bar && said => self.state.next_second(now, Some(runs.key)),
             _ => None,
         };
         let soon = events.and_then(|all| events::changes(&all, here)).map(|wait| now + wait * 1000);
@@ -292,13 +328,16 @@ impl Clock {
         };
         let signs = [Symbol::Microphone, Symbol::Camera].into_iter().zip(uses);
         let phase = self.state.focus.map(|focus| focus.phase);
+        let drain = runs.as_ref().filter(|_| self.home.border);
+        let drain = drain.and_then(|runs| self.drain(runs.key));
         self.line = Line {
+            drain,
             long: format!("{time} - {date}"),
             short: time,
             keeps: self.like.date,
             dots: self.like.dots,
             signs: signs.filter_map(|(sign, on)| on.then_some(sign)).collect(),
-            pill: runs.map(|runs| pill(runs, phase)),
+            pill: runs.filter(|_| said).map(|runs| pill(runs, phase)),
         };
         // The clock can be set to another day, and the time zone be another.
         if let Some(dates) = &mut self.dates {
@@ -465,11 +504,16 @@ impl Clock {
         self.save();
     }
 
-    /// The middle button on what runs.
+    /// The middle button on what runs, or on the alert for what ended, which that dismisses.
     fn toggle(&mut self) {
         self.look();
         let now = now();
         if let Some(runs) = self.state.pill(now.at, self.turned) {
+            if runs.lit {
+                self.state.dismiss(runs.key);
+                self.save();
+                return;
+            }
             desk::toggle(&mut self.state, runs.key, now, &self.home);
             // Paused, it would make room for the next one that runs.
             self.turned = Some(runs.key);
@@ -607,19 +651,6 @@ impl Widget for Clock {
         Some(wait.as_micros().div_ceil(1000).min(i32::MAX as u128) as u32)
     }
 
-    fn owed(&self) -> Option<String> {
-        if self.owed.is_empty() {
-            return None;
-        }
-        let now = clock::unix_ms();
-        // The last few are enough, with the pill for the rest.
-        let lines = self.owed.iter().rev().take(4).rev().map(|end| match now - end.at < LONG_AGO {
-            true => end.words.clone(),
-            false => format!("{} ({})", end.words, clock::moment(end.at / 1000, self.like.hours)),
-        });
-        Some(lines.collect::<Vec<_>>().join("\n"))
-    }
-
     fn types(&self) -> bool {
         self.desk.is_typing()
     }
@@ -661,9 +692,6 @@ impl Widget for Clock {
         let done = match input {
             Input::Seen => {
                 let opened = !std::mem::replace(&mut self.open, true);
-                if opened {
-                    self.owed.clear();
-                }
                 let news = self.state.is_lit();
                 if news {
                     self.state.see();
@@ -750,10 +778,6 @@ impl Widget for Clock {
                 self.diary.woke();
                 Done::Nothing
             }
-            Input::Said => {
-                self.owed.clear();
-                return Done::Nothing;
-            }
             Input::Kept => {
                 let host = &self.host;
                 if self.kept.look(&mut self.state, clock::unix_ms(), &|text| host.log(text)) {
@@ -792,7 +816,7 @@ impl Widget for Clock {
             "typed": desk.typing.as_ref().map(|(_, field)| field.text.chars().count()),
             "caret": desk.typing.as_ref().map(|(_, field)| [field.caret, field.anchor]),
             "held": desk.held.map(|(_, to)| to),
-            "owed": self.owed.len(),
+            "ringing": self.ringing,
             "sounded": self.sounded.iter().map(|chime| format!("{chime:?}")).collect::<Vec<_>>(),
         })
     }

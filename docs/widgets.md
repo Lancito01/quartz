@@ -33,7 +33,7 @@ Quartz then asks by itself, under the warning sign on the bar: Allow or Deny. A 
 | `icon` | strokes on a 24 by 24 grid: `["line", x, y, x, y, …]`, `["box", left, top, right, bottom, corner]`, `["arc", x, y, radius, from, to]` |
 | `after` | the section it stands after at first, like `"limits"` |
 | `givesWay` | when it goes from a full bar: `"early"`, `"late"`, `"last"`, or after this section (else after the one in `after`) |
-| `joins` | `{"with": "clock", "setting": "joinClock", "called": "music"}`: beside that section they can be one piece, by a `toggle` row of yours. A click on either then opens the other section's flyout, and yours gets the middle button and the wheel on the clock (unless that has pills to turn through) |
+| `joins` | `{"with": "clock", "setting": "joinClock", "called": "music"}`: beside that section they can be one piece, by a `toggle` row of yours. A click on either then opens the other section's flyout, and yours gets the middle button and the wheel on the clock (unless that has pills to turn through). A lit pill takes the middle button on itself, and only there |
 | `card` | `true`: `card` gives a small sheet for a flyout that takes others' (`cards`), like the clock's (built-in ones only) |
 | `first`, `perMonitor`, `saysThrough` | `true`: it's first on the bar, shows something else on each monitor (`face_on`), has the sign that clicks go through (built-in ones only) |
 | `always` | `true`: it can't be hidden (built-in ones only) |
@@ -54,12 +54,13 @@ Implement `Widget`:
 |---|---|
 | `options` | its settings changed |
 | `wanted(on_bar, open)` | do nothing that nobody sees |
-| `face` | on the bar: `Face::Ring` (your icon in a ring, with a number), `Face::Gauge` (a ring in a colour of the theme) or `Face::Label` (a `Symbol` and words), `Face::Bare` (a `Symbol` alone, its number under the pointer), `Face::Track` (what's playing: title, time, controls, moving bars), `Face::Tabs` (a row of names with a current one, in one of four styles, and signs and words beside it; the map and the windows are for built-in ones), `Face::Line` (words with a longer form for when there's room, dots, and a pill for what runs; signs for built-in ones); `None` takes it off |
+| `face` | on the bar: `Face::Ring` (your icon in a ring, with a number), `Face::Gauge` (a ring in a colour of the theme) or `Face::Label` (a `Symbol` and words), `Face::Bare` (a `Symbol` alone, its number under the pointer), `Face::Track` (what's playing: title, time, controls, moving bars), `Face::Tabs` (a row of names with a current one, in one of four styles, and signs and words beside it; the map and the windows are for built-in ones), `Face::Line` (words with a longer form for when there's room, dots, and a pill for what runs; `drain` for time that runs out, drawn as a line around the whole group that goes on by itself; signs for built-in ones); `None` takes it off |
 | `sheet(rem)` | the flyout. `lay::Column` builds it in Quartz's style |
 | `input` | a click, the wheel, a slider, a button, a `Control` of a track, a `Tab` by its key, or `Woke` after sleep. `Done::Set(key, value)` changes a setting of yours |
 | `told` | what one of your threads posted with `host.post` |
 | `notes`, `button`, `idle`, `status` | said under settings, on buttons, when it shows nothing, and in `quartz status` |
 
+`Look::Number` is bold digits that roll to the next as they change. A `Look::Meter` that's set every second moves evenly.
 `Look::Disc` is a round field to point at: `Disc::Wheel` (every colour, white in the middle) or `Disc::Ramp` (colours from
 top to bottom). Give it `Role::Disc(Spot { at, step, said })`; its pointer, arrow keys and screen reader come with it, and
 you get `Input::Point { x, y, done }`, from the middle with the rim at 1. `disc::colour` and `disc::of_colour` turn a place

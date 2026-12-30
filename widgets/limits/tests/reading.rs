@@ -84,7 +84,6 @@ fn it_follows_what_programs_write_and_nothing_else() {
         claude_apps: vec![home.join("claude-data")],
         codex: Some(home.join("codex")),
         claude_code: home.join("kept"),
-        programs: Default::default(),
     };
     let (tx, rx) = channel();
     let log = Arc::new(Mutex::new(Vec::new()));
@@ -98,7 +97,6 @@ fn it_follows_what_programs_write_and_nothing_else() {
     let mut look = Look {
         claude_app: true,
         codex: true,
-        live: true,
         file: Some(home.join("own.json")),
         address: None,
     };
@@ -199,42 +197,3 @@ fn it_follows_what_programs_write_and_nothing_else() {
     );
 }
 
-#[test]
-fn the_programs_are_asked_when_wanted() {
-    let home = std::env::temp_dir().join(format!("quartz-live-{}", std::process::id()));
-    let _gone = Gone(home.clone());
-    // Stand-ins that answer at once: one says its limits, the other that it's not signed in.
-    let claude = home.join("claude.cmd");
-    write(
-        &claude,
-        r#"@echo {"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"rate_limits":{"limits":[{"group":"session","percent":30,"resets_at":"2099-01-01T00:00:00+00:00","scope":null}]}}}}"#,
-    );
-    let codex = home.join("codex.cmd");
-    write(&codex, r#"@echo {"id":2,"error":{"message":"sign in first"}}"#);
-    let folders = Folders {
-        claude_code: home.join("kept"),
-        programs: [Some(claude), Some(codex)],
-        ..Folders::default()
-    };
-    let (tx, rx) = channel();
-    let log = Arc::new(Mutex::new(Vec::new()));
-    let logged = log.clone();
-    let limits = Limits::start(
-        folders,
-        move |known| _ = tx.send(known),
-        move |text| logged.lock().unwrap().push(text),
-    )
-    .unwrap();
-    let look = Look {
-        codex: true,
-        live: true,
-        ..Look::default()
-    };
-    limits.look(Some(look));
-    until(&rx, &[("Claude", 30.0)]);
-    let start = Instant::now();
-    while log.lock().unwrap().is_empty() && start.elapsed() < Duration::from_secs(12) {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert_eq!(*log.lock().unwrap(), ["limits: codex can't be used: sign in first"]);
-}

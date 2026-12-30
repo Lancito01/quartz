@@ -163,6 +163,19 @@ impl Sprung {
         Ok(())
     }
 
+    /// To another value at an even pace, over so many seconds.
+    pub fn glide(&mut self, value: f32, seconds: f64, mover: &Mover) -> Result<()> {
+        if !mover.animate {
+            return self.jump(value, mover);
+        }
+        self.track.jump(value);
+        let animation = mover.compositor.CreateScalarKeyFrameAnimation()?;
+        let linear = mover.compositor.CreateLinearEasingFunction()?;
+        animation.InsertKeyFrameWithEasingFunction(1.0, value, &linear)?;
+        animation.SetDuration(time(seconds))?;
+        start(&self.object, &self.property, &animation)
+    }
+
     pub fn go(&mut self, value: f32, mover: &Mover) -> Result<()> {
         if !mover.animate {
             return self.jump(value, mover);

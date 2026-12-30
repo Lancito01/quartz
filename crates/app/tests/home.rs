@@ -142,20 +142,15 @@ fn it_runs_ends_and_keeps_what_there_is() {
     let home = Home::start(1, &kept, &[]);
     let bar = &home.bar;
 
-    // It says so once, on the pill and beside the bar, and has no text of it anywhere.
+    // It says so on the pill, and nothing pops up beside the bar.
     let status = home.until("that it ended", "lit", json!(true));
     assert_eq!(status["clock"]["ended"], 1);
     // Too long ago to sound for.
     assert_eq!(status["clock"]["sounded"], json!([]));
-    let status = bar.until("that it's said", |s| !s["tip"].is_null());
-    assert!(
-        status["tip"].as_str().unwrap().ends_with(" letters"),
-        "{}",
-        status["tip"]
-    );
     let pill = |s: &Value| s["bars"][0]["lines"]["clock"]["pill"].clone();
     let status = bar.until("the pill", |s| pill(s)["lit"] == true);
     assert_eq!(pill(&status)["left"], Value::Null);
+    assert!(status["tip"].is_null(), "{}", status["tip"]);
     home.looks("ended", false);
     assert_eq!(home.kept()["later"], 7);
 
@@ -430,6 +425,11 @@ fn it_sounds_when_a_timer_ends_and_when_an_event_begins() {
     let home = Home::start(3, &kept, &[]);
     home.bar.set("clock.calendars", file.to_str().unwrap());
     home.until("the timer's", "sounded", json!(["Ended"]));
+    // It rings until that's seen or dismissed, and nothing else sounds meanwhile: off and on ends it here.
+    home.until("it ringing", "ringing", json!(true));
+    home.bar.set("home.sound", "false");
+    home.until("it quiet", "ringing", json!(false));
+    home.bar.set("home.sound", "true");
     home.until("the event's", "sounded", json!(["Ended", "Begins"]));
     home.bar.set("home.sound", "false");
     assert!(home.bar.ask(&["timer", "1s"]).0);
@@ -439,4 +439,36 @@ fn it_sounds_when_a_timer_ends_and_when_an_event_begins() {
         json!(["Ended", "Begins"])
     );
     fs::remove_file(&file).unwrap();
+}
+
+/// The line around the clock's group while a timer runs, on each kind of island. Looked at in the pictures.
+#[test]
+fn the_line_around_the_group_runs_down() {
+    let _alone = alone();
+    let home = Home::start(4, &json!({}), &[]);
+    let bar = &home.bar;
+    bar.set("home.border", "true");
+    bar.set("home.sound", "false");
+    let pill = |s: &Value| s["bars"][0]["lines"]["clock"]["pill"].clone();
+    for (case, edge, attached) in [
+        ("floating", "top", "false"),
+        ("attached", "top", "true"),
+        ("attached-below", "bottom", "true"),
+    ] {
+        bar.set("bar.direction", edge);
+        bar.set("bar.attached", attached);
+        assert!(bar.ask(&["timer", "20s", "Tea"]).0);
+        bar.until("the pill", |s| !pill(s).is_null());
+        bar.settled();
+        for (at, after) in [("start", 0), ("half", 9), ("end", 6)] {
+            std::thread::sleep(Duration::from_secs(after));
+            bar.picture(&format!("{case}-{at}"));
+        }
+        bar.until("it over", |s| pill(s)["lit"] == true);
+        // Seen, and gone once the panel closes again.
+        let window = home.open();
+        home.until("it seen", "lit", json!(false));
+        key(window, VK_ESCAPE);
+        home.until("it gone", "timers", json!(0));
+    }
 }

@@ -150,7 +150,7 @@ Quartz asks you to allow it, under the warning sign on the bar; after that drag 
 
 ## Privacy
 
-Quartz has no telemetry. Once a day it asks GitHub whether there's a newer version, which you can turn off with **Look for updates** on the Config page of the settings. Otherwise it only goes online for what you turn on: weather ([Open-Meteo](https://open-meteo.com), map squares from [OpenStreetMap](https://www.openstreetmap.org/copyright) while its panel is open, and geojs.io if you let it find your place by IP address), calendars you add by address, your Hue bridge on your own network, your own address for AI limits, and what a widget you allowed asks for. That section also reads files that Claude and Codex keep on your PC, and, while **Ask for live numbers** is on, starts Claude Code and Codex to ask them; they go online with your own sign-in, which Quartz never reads.
+Quartz has no telemetry. Once a day it asks GitHub whether there's a newer version, which you can turn off with **Look for updates** on the Config page of the settings. Otherwise it only goes online for what you turn on: weather ([Open-Meteo](https://open-meteo.com), map squares from [OpenStreetMap](https://www.openstreetmap.org/copyright) while its panel is open, and geojs.io if you let it find your place by IP address), calendars you add by address, your Hue bridge on your own network, your own address for AI limits, and what a widget you allowed asks for. That section also reads files that Claude and Codex keep on your PC; it never starts them or reads your sign-in.
 
 ## Build
 

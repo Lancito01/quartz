@@ -119,6 +119,22 @@ pub fn held_back(theme: &Theme, tint: f32) -> (f32, f32) {
     (part, if dark { 0.0 } else { 1.0 - part })
 }
 
+/// For glass under a page of text: the grey that white behind it comes out as under a dark theme, and black under a
+/// light one, for the theme's text to be read on it with no tint at all. The tint goes over that, and isn't to change it:
+/// dimming that eased off as the tint rose would undo what the tint does.
+pub fn cap(theme: &Theme) -> u8 {
+    let reads = |level: &u8| {
+        let grey = Rgb(u32::from(*level) * 0x010101);
+        theme.text.contrast(grey) >= 3.8
+    };
+    let level = if theme.is_dark() {
+        (0..=u8::MAX).rev().find(reads)
+    } else {
+        (0..=u8::MAX).find(reads)
+    };
+    level.unwrap_or(if theme.is_dark() { 0 } else { u8::MAX })
+}
+
 /// The lightness, as shown, at which light and dark text read equally well.
 pub const MIDDLE: f32 = 0.47;
 
@@ -135,42 +151,9 @@ pub fn is_steady(theme: &Theme, tint: f32) -> bool {
     }
 }
 
-/// Whether the theme's text is hard to read on glass of this tint with something of this lightness behind it, which is
-/// from 0 to 100 as it looks.
-pub fn hard_to_read(theme: &Theme, tint: f32, lightness: f32) -> bool {
-    let y = if lightness > 8.0 {
-        ((lightness + 16.0) / 116.0).powi(3)
-    } else {
-        lightness / 903.3
-    };
-    let level = if y > 0.003_130_8 {
-        1.055 * y.powf(1.0 / 2.4) - 0.055
-    } else {
-        12.92 * y
-    };
-    let grey = Rgb((level.clamp(0.0, 1.0) * 255.0).round() as u32 * 0x010101);
-    let ground = theme.bg.mix(grey, 1.0 - tint);
-    theme.text.contrast(ground) < 3.0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn glass_is_hard_to_read_only_when_much_comes_through() {
-        for preset in crate::presets::PRESETS {
-            let against = if preset.is_dark() { 100.0 } else { 0.0 };
-            let with = |tint| hard_to_read(&preset, tint, against);
-            assert!(with(0.0) && !with(1.0), "{}", preset.name);
-            // What's behind that's as dark or light as the theme is no trouble.
-            assert!(
-                !hard_to_read(&preset, 0.0, 100.0 - against),
-                "{}",
-                preset.name
-            );
-        }
-    }
 
     #[test]
     fn mixes_like_css() {
@@ -211,6 +194,16 @@ mod tests {
                 let contrast = theme.text.contrast(theme.bg.mix(Rgb(grey), 1.0 - tint));
                 assert!(contrast > 3.0, "{} {grey:x}: {contrast}", theme.name);
             }
+        }
+    }
+
+    #[test]
+    fn clear_glass_is_held_to_where_its_text_reads() {
+        for theme in &crate::presets::PRESETS {
+            let level = cap(theme);
+            let grey = Rgb(u32::from(level) * 0x010101);
+            assert!(theme.text.contrast(grey) >= 3.8, "{}", theme.name);
+            assert!(level > 0 && level < 255, "{}", theme.name);
         }
     }
 

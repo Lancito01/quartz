@@ -4,8 +4,9 @@ use crate::moves::{Mover, Sprung, X, start, time};
 use windows::UI::{
     Color,
     Composition::{
-        CompositionColorBrush, CompositionEllipseGeometry, CompositionPropertySet,
-        CompositionStrokeCap, ContainerVisual, ShapeVisual, SpriteVisual,
+        CompositionColorBrush, CompositionEllipseGeometry, CompositionPath,
+        CompositionPathGeometry, CompositionPropertySet, CompositionStrokeCap, ContainerVisual,
+        ShapeVisual, SpriteVisual,
     },
 };
 use windows_core::{Interface, Result, h};
@@ -87,6 +88,11 @@ impl Round {
         self.width.go(width, mover)
     }
 
+    /// Wider or narrower at an even pace, over so many seconds.
+    pub fn glide(&mut self, width: f32, seconds: f64, mover: &Mover) -> Result<()> {
+        self.width.glide(width, seconds, mover)
+    }
+
     /// To another place at the same width, at once for something that's held.
     pub fn slide(&mut self, x: f32, now: bool, mover: &Mover) -> Result<()> {
         if now {
@@ -116,6 +122,76 @@ impl Round {
         animation.InsertKeyFrame(1.0, color)?;
         animation.SetDuration(time(if mover.animate { 0.15 } else { 0.001 }))?;
         start(&self.brush.cast()?, h!("Color"), &animation)
+    }
+}
+
+/// A line around something that goes away from the start and the end of its path, until both reach its `middle`.
+pub struct Drained {
+    pub visual: ShapeVisual,
+    geometry: CompositionPathGeometry,
+}
+
+impl Drained {
+    pub fn new(
+        mover: &Mover,
+        path: &CompositionPath,
+        (x, width, height): (f32, f32, f32),
+        line: f32,
+        color: Color,
+    ) -> Result<Self> {
+        let compositor = &mover.compositor;
+        let visual = compositor.CreateShapeVisual()?;
+        visual.SetOffset(Vector3 {
+            X: x,
+            Y: 0.0,
+            Z: 0.0,
+        })?;
+        visual.SetSize(Vector2 {
+            X: width,
+            Y: height,
+        })?;
+        let geometry = compositor.CreatePathGeometryWithPath(path)?;
+        let shape = compositor.CreateSpriteShapeWithGeometry(&geometry)?;
+        shape.SetOffset(Vector2 { X: -x, Y: 0.0 })?;
+        shape.SetStrokeBrush(&compositor.CreateColorBrushWithColor(color)?)?;
+        shape.SetStrokeThickness(line)?;
+        shape.SetStrokeStartCap(CompositionStrokeCap::Round)?;
+        shape.SetStrokeEndCap(CompositionStrokeCap::Round)?;
+        visual.Shapes()?.Append(&shape)?;
+        Ok(Self { visual, geometry })
+    }
+
+    /// Has `gone` of it gone, from 0 to 1, and the rest go over `seconds`, in so many steps: one for each pixel is as
+    /// smooth as it looks, and nothing is drawn between two.
+    pub fn run(
+        &self,
+        mover: &Mover,
+        gone: f32,
+        seconds: Option<f64>,
+        (steps, middle): (f32, f32),
+    ) -> Result<()> {
+        let ends = [(h!("TrimStart"), 0.0), (h!("TrimEnd"), 1.0)];
+        for (property, whole) in ends {
+            let from = whole + (middle - whole) * gone;
+            let animation = mover.compositor.CreateScalarKeyFrameAnimation()?;
+            animation.InsertKeyFrame(0.0, from)?;
+            match seconds.filter(|seconds| *seconds > 0.001) {
+                Some(seconds) => {
+                    let count = (steps * (1.0 - gone)).ceil().max(1.0) as i32;
+                    let step = mover
+                        .compositor
+                        .CreateStepEasingFunctionWithStepCount(count)?;
+                    animation.InsertKeyFrameWithEasingFunction(1.0, middle, &step)?;
+                    animation.SetDuration(time(seconds))?;
+                }
+                None => {
+                    animation.InsertKeyFrame(1.0, from)?;
+                    animation.SetDuration(time(0.001))?;
+                }
+            }
+            start(&self.geometry.cast()?, property, &animation)?;
+        }
+        Ok(())
     }
 }
 

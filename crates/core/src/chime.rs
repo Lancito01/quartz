@@ -55,7 +55,17 @@ impl Chime {
 
     /// One channel of 16 bits.
     pub fn wav(self) -> Vec<u8> {
-        let samples = self.samples();
+        Self::file(self.samples())
+    }
+
+    /// The same with a rest after it, to be played again and again.
+    pub fn looped(self) -> Vec<u8> {
+        let mut samples = self.samples();
+        samples.resize(samples.len() + RATE as usize, 0);
+        Self::file(samples)
+    }
+
+    fn file(samples: Vec<i16>) -> Vec<u8> {
         let size = samples.len() as u32 * 2;
         let mut file = Vec::with_capacity(size as usize + 44);
         file.extend(b"RIFF");

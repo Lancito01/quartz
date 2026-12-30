@@ -2,7 +2,6 @@
 
 use super::*;
 use quartz_core::{
-    color::hard_to_read,
     colors::{self, NAMES, Value as Written},
     form::Lines,
     panel::{FIELD as TALL, LINE},
@@ -53,13 +52,15 @@ impl Shown {
         self.settings.theme_over(self.light)
     }
 
-    /// What's picked and unfolded stays as it was.
-    /// Whether what's behind the window makes its texts hard to read.
-    pub(super) fn hard(&self) -> bool {
-        let light = self.behind.filter(|_| self.settings.skin == Skin::Glass);
-        light.is_some_and(|light| hard_to_read(&self.theme(), self.settings.glass.tint, light))
+    /// The grey that what's behind the glass is held to for the window's texts to be read, and whether that's from above.
+    /// The same at any tint.
+    pub(super) fn cap(&self) -> Option<(u8, bool)> {
+        let theme = self.theme();
+        self.is_glass()
+            .then(|| (quartz_core::color::cap(&theme), theme.is_dark()))
     }
 
+    /// What's picked and unfolded stays as it was.
     pub(super) fn keep(&mut self, before: &Shown) {
         (self.color, self.hsl, self.unfolded) = (before.color, before.hsl, before.unfolded);
         self.sync();

@@ -3,7 +3,7 @@
 use crate::widgets::clock::code::{Clock, home::store, is_own, make, pill};
 use crate::widgets::clock::code::home::{Key, Phase, Pill};
 use quartz_widget::{
-    Combo, Done, Face, Host, Input, Item, Keeps, Line, News, Nudge, Outside, Room, Symbol, Widget,
+    Combo, Done, Drain, Face, Host, Input, Item, Keeps, Line, News, Nudge, Outside, Room, Symbol, Widget,
     flyout::{Part, Sheet},
     json::json,
     net::Net,
@@ -140,7 +140,7 @@ fn the_time_is_written_as_the_settings_say() {
 }
 
 #[test]
-fn a_timer_runs_ends_and_is_said_until_someone_sees_it() {
+fn a_timer_runs_ends_and_is_lit_until_someone_sees_it() {
     let kept = Pretending::new("timer", "");
     let mut clock = kept.start();
     clock.options(&json!({"home.timer": true, "home.sound": true}));
@@ -155,15 +155,50 @@ fn a_timer_runs_ends_and_is_said_until_someone_sees_it() {
     assert!(line(&clock).pill.unwrap().paused);
     std::thread::sleep(std::time::Duration::from_millis(1100));
     clock.input(Input::Due);
-    assert!(clock.owed().unwrap().contains("Egg"));
+    // Nothing pops up for it: the pill says it.
+    assert_eq!(clock.owed(), None);
     assert_eq!(clock.status()["sounded"], json!(["Ended"]));
-    clock.input(Input::Said);
-    assert_eq!((clock.owed(), &clock.status()["lit"]), (None, &json!(true)));
+    assert_eq!(clock.status()["lit"], json!(true));
     clock.wanted(true, true);
     assert_eq!(clock.input(Input::Seen), Done::Redraw);
     assert_eq!(clock.input(Input::Seen), Done::Nothing);
     clock.input(Input::Closed);
     assert_eq!(clock.status()["timers"], 1);
+}
+
+#[test]
+fn the_middle_button_dismisses_what_ended() {
+    let kept = Pretending::new("dismiss", "");
+    let mut clock = kept.start();
+    clock.options(&json!({"home.timer": true, "home.sound": true, "home.border": true}));
+    clock.input(Input::Command("5m Tea"));
+    // The line around the group runs down with it.
+    assert!(matches!(line(&clock).drain, Some(Drain::Until { length: 300_000, .. })));
+    clock.input(Input::Command("1s Egg"));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    clock.input(Input::Due);
+    assert!(line(&clock).pill.unwrap().lit);
+    // It rings until that's dismissed.
+    assert_eq!((clock.status()["ringing"].clone(), line(&clock).drain), (json!(true), None));
+    clock.input(Input::Middle);
+    assert_eq!(clock.status()["ringing"], json!(false));
+    // Only the alert: what still runs isn't paused by the same click.
+    let pill = line(&clock).pill.unwrap();
+    assert_eq!((pill.title.as_str(), pill.paused), ("Tea", false));
+    assert_eq!(clock.status()["timers"], 1);
+}
+
+#[test]
+fn what_runs_can_be_kept_off_the_bar_until_it_is_over() {
+    let kept = Pretending::new("quiet", "");
+    let mut clock = kept.start();
+    clock.options(&json!({"home.timer": true, "home.pill": false, "home.border": true}));
+    clock.input(Input::Command("1s Egg"));
+    let shown = line(&clock);
+    assert!(shown.pill.is_none() && shown.drain.is_some());
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    clock.input(Input::Due);
+    assert!(line(&clock).pill.unwrap().lit);
 }
 
 #[test]
