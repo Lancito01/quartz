@@ -13,9 +13,10 @@ use quartz_core::{
 use quartz_gfx::{
     color,
     moves::{OPACITY, Sprung, X},
+    paint::Icon,
     shapes::Round,
 };
-use windows::UI::Composition::{ContainerVisual, SpriteVisual};
+use windows::UI::Composition::{CompositionObject, ContainerVisual, SpriteVisual};
 use windows_core::{Interface, Result, h};
 use windows_numerics::{Vector2, Vector3};
 
@@ -30,7 +31,15 @@ struct Part {
     seen: bool,
     /// In its usual colour, and in that of the page while it's picked, with how much of each is seen.
     icons: [(SpriteVisual, f32); 2],
+    /// Over its icon while it stays in the center, with how far to the right that is.
+    pin: SpriteVisual,
+    pinned: Option<f32>,
 }
+
+/// How big the pin is, where it rests over a part, and how far above that it comes from and goes to.
+const PIN: f32 = 11.0;
+const PIN_Y: f32 = -2.0;
+const PIN_UP: f32 = 7.0;
 
 struct Group {
     round: Round,
@@ -62,6 +71,8 @@ pub struct Look<'a> {
     pub picked: Item,
     /// Two that are one piece, in their order.
     pub joined: Option<[Item; 2]>,
+    /// What stays in the center.
+    pub pinned: Option<Item>,
     /// What's dragged, and where its top left is.
     pub held: Option<(Held, (f32, f32))>,
 }
@@ -202,6 +213,14 @@ impl Map {
                 (icon(theme.bg.mix(theme.text, 0.66))?, 1.0),
                 (icon(build.tone)?, 1.0),
             ];
+            // Already there, as it isn't news when the map is made.
+            let pinned = pin_on(settings.pinned(), joined, &order, &places)
+                .filter(|(on, _)| *on == item)
+                .map(|(_, across)| across);
+            let at_x = (PART - PIN) / 2.0 + pinned.unwrap_or(0.0);
+            let at_y = PIN_Y - if pinned.is_some() { 0.0 } else { PIN_UP };
+            let pin = build.icon(&part, Icon::Pin, (at_x, at_y), PIN, theme.text)?;
+            pin.SetOpacity(if pinned.is_some() { 1.0 } else { 0.0 })?;
             root.Children()?.InsertAtTop(&part)?;
             let x = Sprung::new(part.cast()?, X, build.px(place.x), build.mover)?;
             let y = h!("Offset.Y");
@@ -214,6 +233,8 @@ impl Map {
                 plate,
                 seen: at.is_some(),
                 icons,
+                pin,
+                pinned,
             });
         }
         let hand = compositor.CreateContainerVisual()?;
@@ -240,6 +261,7 @@ impl Map {
             idle,
             picked,
             joined,
+            pinned: settings.pinned(),
             held: None,
         };
         map.show(build, &look)?;
@@ -252,6 +274,14 @@ impl Map {
         let mut all: Vec<_> = all.map(|part| (part.item, part.x.target())).collect();
         all.sort_by(|a, b| a.1.total_cmp(&b.1));
         all
+    }
+
+    /// The part the pin is drawn on.
+    pub fn pinned(&self) -> Option<Item> {
+        let mut parts = self.parts.iter();
+        parts
+            .find(|part| part.seen && part.pinned.is_some())
+            .map(|part| part.item)
     }
 
     /// Where each group is, or is going.
@@ -327,6 +357,32 @@ impl Map {
             }
             let alpha = if rect.is_some() { 1.0 } else { 0.0 };
             self.pill.paint(color(pill_shade(build), alpha), mover)?;
+        }
+        let pin = pin_on(look.pinned, look.joined, &order.concat(), &places.parts);
+        for part in &mut self.parts {
+            let now = pin
+                .filter(|(on, _)| *on == part.item)
+                .map(|(_, across)| across);
+            if now == part.pinned {
+                continue;
+            }
+            let pin: CompositionObject = part.pin.cast()?;
+            let x = build.px((PART - PIN) / 2.0 + now.unwrap_or(0.0)).round();
+            match (part.pinned, now) {
+                // It only moves over, as two came together or apart.
+                (Some(_), Some(_)) => mover.ease(&pin, X, x, 0.2)?,
+                _ => {
+                    let on = now.is_some();
+                    if on {
+                        let offset = part.pin.Offset()?;
+                        part.pin.SetOffset(Vector3 { X: x, ..offset })?;
+                    }
+                    let y = build.px(PIN_Y - if on { 0.0 } else { PIN_UP });
+                    mover.ease(&pin, h!("Offset.Y"), y, 0.25)?;
+                    mover.ease(&pin, OPACITY, if on { 1.0 } else { 0.0 }, 0.2)?;
+                }
+            }
+            part.pinned = now;
         }
         let mut parts = places.parts.into_iter();
         // Where each part goes.
@@ -591,6 +647,23 @@ impl Map {
         }
         Ok(())
     }
+}
+
+/// Which part the pin goes on, and how far right of its middle: between two that are joined, as they're pinned as one.
+fn pin_on(
+    pinned: Option<Item>,
+    joined: Option<[Item; 2]>,
+    order: &[Item],
+    places: &[Rect],
+) -> Option<(Item, f32)> {
+    let pinned = pinned?;
+    let at = |item: Item| order.iter().position(|other| *other == item);
+    if let Some([first, second]) = joined.filter(|pair| pair.contains(&pinned))
+        && let (Some(one), Some(other)) = (at(first), at(second))
+    {
+        return Some((first, (places[other].x - places[one].x) / 2.0));
+    }
+    at(pinned).map(|_| (pinned, 0.0))
 }
 
 /// Where the pill goes behind two that are joined, from the first to the end of the second.

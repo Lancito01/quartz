@@ -448,6 +448,7 @@ extern "system" fn panel_proc(
             unsafe { _ = ReleaseCapture() };
         }
         WM_RBUTTONUP => note(window, Event::Panel(Input::Right(x, y))),
+        WM_MBUTTONUP => note(window, Event::Panel(Input::Middle(x, y))),
         WM_CAPTURECHANGED => note(window, Event::Panel(Input::Lost)),
         WM_MOUSEWHEEL => note(
             window,
@@ -1285,6 +1286,7 @@ impl App {
                         Some(Ask::SetAll(changes)) => self.set_all(changes),
                         Some(Ask::Do(action)) => self.act(action),
                         Some(Ask::Close) => self.panel = None,
+                        Some(Ask::Explained) => self.files.explained_pins(),
                         None => {}
                     }
                 }
@@ -1988,6 +1990,7 @@ impl App {
             hints: self.hints(),
             idle: self.idle(),
             startup: self.startup.state.is_on(),
+            explain: !self.files.pins_explained(),
             color: None,
             hsl: [0.0; 3],
             unfolded: false,

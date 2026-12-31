@@ -19,6 +19,9 @@ fn slider(value: f64, min: f64, max: f64, step: f64, said: String) -> Role {
 impl Panel {
     /// Each part with what it's for, in the order it's read. Places are from the start of the page.
     pub(super) fn spoken(&self) -> Vec<(Node, Target, Rect)> {
+        if let Some(tutorial) = self.tutorial_spoken() {
+            return tutorial;
+        }
         if let Some(question) = self.question_spoken() {
             return question;
         }
@@ -145,7 +148,8 @@ impl Panel {
                     if row.control == Control::Map {
                         let how = format!(
                             "{}. The arrow keys pick a part. With Ctrl they move it, past the end of a group into one of \
-                             its own, and with Ctrl and Shift they move its group",
+                             its own, and with Ctrl and Shift they move its group. A middle click or P pins one in the center there, \
+                             and lets it go",
                             row.note
                         );
                         let id = format!("{id} help");
@@ -166,7 +170,11 @@ impl Panel {
                             Control::Map => {
                                 match self.on_the_map(Some(Target::Option(index, option))) {
                                     Some((Held::Part(item), _)) => {
-                                        let place = self.shown.settings.place_said(item);
+                                        let settings = &self.shown.settings;
+                                        let mut place = settings.place_said(item);
+                                        if settings.is_pinned(item) {
+                                            place += ", pinned to the center";
+                                        }
                                         named(&format!("{name}, {place}"))
                                     }
                                     _ => named(name),

@@ -250,3 +250,39 @@ fn the_theme_lists_and_the_logo_show_what_was_picked() {
     assert_eq!(numbers(&bar.status()["window"])[0], monitor().1.left);
     calm(&bar);
 }
+
+#[test]
+fn the_first_look_at_the_sections_explains_pinning() {
+    let _alone = alone();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let bar = Running::start(
+        listener.local_addr().unwrap().port(),
+        &[("QUARTZ_PRETEND", "pointer")],
+    );
+    let mut glaze = Client::accept(&listener);
+    glaze.greet();
+    glaze.send(&server::monitors(&monitor().0, &["1", "2"], "1"));
+    bar.until("the bar", |s| on_the_bar(s, "memory"));
+    let explained = bar.home.join("pins-explained");
+    std::fs::remove_file(&explained).unwrap();
+    open(&bar, "sections");
+    bar.until("the tutorial", |s| s["settings"]["tutorial"] == true);
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    bar.settings_picture("tutorial");
+    let clock = middle(&bar, "arrangement=clock");
+    post(&bar, WM_LBUTTONDOWN, 1, clock);
+    post(&bar, WM_LBUTTONUP, 0, clock);
+    bar.until("it done", |s| s["settings"]["tutorial"] == false);
+    assert!(explained.exists());
+    post(&bar, WM_MBUTTONUP, 0, clock);
+    bar.until("the pin", |s| s["settings"]["pin"] == "clock");
+    bar.settings_picture("pinned");
+    bar.set("media.joinClock", "true");
+    bar.set(
+        "arrangement",
+        r#"{"left":null,"middle":[["workspaces","clock","media","volume"]],"right":null}"#,
+    );
+    bar.until("the pill", |s| s["settings"]["pill"].is_array());
+    bar.settings_picture("joined");
+    calm(&bar);
+}

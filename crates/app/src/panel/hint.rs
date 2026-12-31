@@ -68,6 +68,13 @@ impl Panel {
 
     /// What to say now, and about which place on the page.
     pub(super) fn said(&self) -> Option<(String, Rect)> {
+        if self.explains() {
+            return None;
+        }
+        if let Some(item) = self.unpinnable {
+            let text = "Only what's in the center can be pinned there";
+            return Some((text.into(), self.part_on_map(item)?));
+        }
         if self.offers_join
             && self.drag.is_none()
             && self.question.is_none()

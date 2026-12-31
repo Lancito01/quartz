@@ -168,6 +168,10 @@ impl Worked {
         let changes = match self.panel.input(input).unwrap() {
             Some(Ask::Set(path, value)) => vec![(path, value)],
             Some(Ask::SetAll(changes)) => changes,
+            Some(Ask::Explained) => {
+                self.base.explain = false;
+                Vec::new()
+            }
             _ => Vec::new(),
         };
         let mut paths = Vec::new();
@@ -1020,4 +1024,68 @@ fn what_cannot_be_used_says_why() {
     worked.input(Input::Move(x, y));
     assert_eq!(said(&worked).unwrap(), "Battery: this PC has none");
     assert!(worked.bar().contains(&named("battery")));
+}
+
+/// Pinning is explained over everything the first time, and then a middle click on the map pins, or P.
+#[test]
+fn a_middle_click_pins_to_the_center_after_it_was_explained() {
+    let start = r#"{"arrangement":{"left":[["workspaces"]],"middle":[["clock"],["media"],["volume"]],"right":null}}"#;
+    let explain = Shown {
+        explain: true,
+        ..Shown::default()
+    };
+    let mut worked = Worked::new(start, explain);
+    worked.panel.turn_to("sections").unwrap();
+    let report = |worked: &Worked, what: &str| worked.panel.report()[what].clone();
+    let middle = |worked: &mut Worked, name: &str| {
+        let (x, y) = worked.middle(name);
+        worked.input(Input::Middle(x, y))
+    };
+    assert_eq!(report(&worked, "tutorial"), true);
+    // Nothing else is done while it shows, and the first click only ends it.
+    assert!(worked.press(VK_TAB, "ctrl").is_empty());
+    assert!(middle(&mut worked, "arrangement=clock").is_empty());
+    assert_eq!(report(&worked, "tutorial"), false);
+    assert_eq!(report(&worked, "pin"), Value::Null);
+
+    for (name, pin) in [("clock", "clock"), ("volume", "volume")] {
+        let changed = middle(&mut worked, &format!("arrangement={name}"));
+        assert_eq!(changed, ["bar.pinToCenter"]);
+        assert_eq!(report(&worked, "pin"), pin);
+    }
+    assert_eq!(
+        middle(&mut worked, "arrangement=volume"),
+        ["bar.pinToCenter"]
+    );
+    assert_eq!(report(&worked, "pin"), Value::Null);
+    assert!(middle(&mut worked, "arrangement=workspaces").is_empty());
+    let said = worked.panel.said().unwrap().0;
+    assert!(said.contains("center"), "{said}");
+
+    worked.click("arrangement=media");
+    worked.input(Input::Wish("arrangement=media".into(), Wish::Focus));
+    assert_eq!(worked.press(VK_P, ""), ["bar.pinToCenter"]);
+    assert_eq!(report(&worked, "pin"), "media");
+}
+
+/// Two that are joined are pinned as one, by either of them.
+#[test]
+fn what_is_joined_has_one_pin() {
+    let start = r#"{"media":{"joinClock":true},"arrangement":{"left":null,"middle":[["clock","media"],["volume"]],"right":null}}"#;
+    let mut worked = Worked::new(start, Shown::default());
+    worked.panel.turn_to("sections").unwrap();
+    let middle = |worked: &mut Worked, name: &str| {
+        let (x, y) = worked.middle(name);
+        worked.input(Input::Middle(x, y))
+    };
+    assert_eq!(
+        middle(&mut worked, "arrangement=media"),
+        ["bar.pinToCenter"]
+    );
+    assert_eq!(worked.panel.report()["pin"], "clock");
+    assert_eq!(
+        middle(&mut worked, "arrangement=clock"),
+        ["bar.pinToCenter"]
+    );
+    assert_eq!(worked.panel.report()["pin"], Value::Null);
 }

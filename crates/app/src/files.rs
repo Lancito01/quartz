@@ -69,6 +69,17 @@ impl Files {
         self.home.join(format!("{name}.json"))
     }
 
+    /// Whether it was explained how something is pinned to the center. It isn't a setting: undo and reset leave it.
+    pub fn pins_explained(&self) -> bool {
+        self.home.join("pins-explained").exists()
+    }
+
+    pub fn explained_pins(&self) {
+        if let Err(error) = fs::write(self.home.join("pins-explained"), "") {
+            self.log(&format!("settings: {error}"));
+        }
+    }
+
     /// The version that was tried last and didn't start.
     pub fn last_failed_update(&self) -> Option<String> {
         let text = fs::read_to_string(self.home.join("update-failed.txt")).ok()?;

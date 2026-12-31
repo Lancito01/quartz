@@ -9,6 +9,7 @@ mod question;
 mod ring;
 mod spoken;
 mod tiling;
+mod tutorial;
 #[cfg(test)]
 mod worked;
 
@@ -65,6 +66,8 @@ pub enum Input {
     Up(i32, i32),
     /// The right button came up.
     Right(i32, i32),
+    /// The middle one did.
+    Middle(i32, i32),
     /// The pointer was taken away in the middle of something.
     Lost,
     Wheel(i32),
@@ -90,6 +93,8 @@ pub enum Ask {
     SetAll(Vec<(&'static str, Value)>),
     Do(Action),
     Close,
+    /// Pinning was explained, which isn't to be done again.
+    Explained,
 }
 
 /// What it shows, wherever it came from.
@@ -130,6 +135,8 @@ pub struct Shown {
     pub idle: Vec<(Item, String)>,
     /// Whether Quartz starts with Windows, which isn't in the file.
     pub startup: bool,
+    /// Whether pinning to the center is still to be explained.
+    pub explain: bool,
     /// What the window itself keeps: the colour being picked, as hue, saturation and lightness, and the unfolded fonts.
     pub color: Option<usize>,
     pub hsl: [f32; 3],
@@ -363,6 +370,10 @@ pub struct Panel {
     tip: Option<((String, Rect), Option<Tip>)>,
     /// Two that can be one piece were just put beside each other, so it's said what can be done with them.
     offers_join: bool,
+    /// The middle button was used on one that isn't in the center, so it's said why nothing happened.
+    unpinnable: Option<Item>,
+    /// The page is dark but for the bar's map, while pinning is explained.
+    tutorial: Option<tutorial::Tutorial>,
 }
 
 impl Drop for Panel {
@@ -714,7 +725,7 @@ impl Panel {
             .unwrap_or(Item::Gear);
         let (frame, page) = open(&mover, &painter, &shown, (0, picked), 0.0, tall)?;
         everything.Children()?.InsertAtTop(&frame.root)?;
-        Ok(Self {
+        let mut panel = Self {
             window,
             _target: target,
             mover,
@@ -742,7 +753,11 @@ impl Panel {
             ring: None,
             tip: None,
             offers_join: false,
-        })
+            unpinnable: None,
+            tutorial: None,
+        };
+        panel.draw_tutorial()?;
+        Ok(panel)
     }
 
     /// Everything again, for other colours or another scale. What was there stays under it until it's covered.
@@ -836,10 +851,13 @@ impl Panel {
             }
         });
         // While something is asked, nothing under that can be used.
-        let free = self.pointer.filter(|_| self.question.is_none());
+        let free = self
+            .pointer
+            .filter(|_| self.question.is_none() && !self.explains());
         self.hover = free.and_then(|(x, y)| self.hit(x, y));
         self.mark()?;
-        self.draw_question()
+        self.draw_question()?;
+        self.draw_tutorial()
     }
 
     fn lay_out(&self) -> Layout {
@@ -1503,7 +1521,7 @@ impl Panel {
     pub fn follow_pointer(&mut self, x: i32, y: i32) -> Result<bool> {
         let scale = self.painter.scale;
         let (x, y) = (x as f32 / scale, y as f32 / scale);
-        if self.question.is_some() || self.is_changing() {
+        if self.question.is_some() || self.explains() || self.is_changing() {
             return Ok(false);
         }
         if self.drag.is_some() {
@@ -1522,6 +1540,9 @@ impl Panel {
     }
 
     pub fn input(&mut self, input: Input) -> Result<Option<Ask>> {
+        if let Some(done) = self.while_explaining(&input)? {
+            return Ok(done);
+        }
         if let Some(done) = self.while_asked(&input)? {
             return Ok(done);
         }
@@ -1541,6 +1562,10 @@ impl Panel {
             Input::Move(x, y) => {
                 let (x, y) = at(x, y);
                 self.pointer = Some((x, y));
+                if self.unpinnable.is_some() && self.hit(x, y) != self.hover {
+                    self.unpinnable = None;
+                    self.hint();
+                }
                 if self.drag.is_some() {
                     self.drag_to((x, y))?;
                     return Ok(None);
@@ -1558,7 +1583,7 @@ impl Panel {
                 }
             }
             Input::Leave => {
-                self.pointer = None;
+                (self.pointer, self.unpinnable) = (None, None);
                 if self.hover.take().is_some() {
                     self.mark()?;
                 }
@@ -1566,7 +1591,7 @@ impl Panel {
             Input::Down(x, y) => {
                 let (x, y) = at(x, y);
                 self.pointer = Some((x, y));
-                self.offers_join = false;
+                (self.offers_join, self.unpinnable) = (false, None);
                 self.pressed = self.hit(x, y);
                 self.grab((x, y));
                 if self.focus.take().is_some() {
@@ -1631,6 +1656,14 @@ impl Panel {
                 }
             }
             Input::Right(..) => {}
+            Input::Middle(x, y) if self.pressed.is_none() => {
+                let (x, y) = at(x, y);
+                self.offers_join = false;
+                if let Some((Held::Part(item), _)) = self.on_the_map(self.hit(x, y)) {
+                    return Ok(self.pin_asked(item));
+                }
+            }
+            Input::Middle(..) => {}
             Input::Lost => {
                 (self.pressed, self.holding) = (None, false);
                 if self.drag.take().is_some() {
@@ -1863,7 +1896,7 @@ impl Panel {
         let tip = self.tip.as_ref().and_then(|(_, tip)| tip.as_ref());
         let greyed = self.shown.hints.iter().filter(|hint| hint.off);
         let greyed: Vec<_> = greyed.map(|hint| hint.path).collect();
-        json!({"window": self.window.0 as isize, "drawn": drawn, "bar": bar, "groups": map.map(Map::groups), "pill": map.and_then(Map::pill), "tip": tip.map(|tip| &tip.text), "greyed": greyed, "cap": self.frame.cap.map(|cap| cap.0), "question": self.question_text(), "recording": recording, "keys": keys, "page": pages()[self.index].id, "picked": self.picked, "place": self.shown.place_id(), "dragging": self.drag.as_ref().is_some_and(|drag| drag.over.is_some()), "problem": self.shown.problem, "scroll": scroll, "places": places})
+        json!({"window": self.window.0 as isize, "drawn": drawn, "bar": bar, "groups": map.map(Map::groups), "pill": map.and_then(Map::pill), "tip": tip.map(|tip| &tip.text), "greyed": greyed, "cap": self.frame.cap.map(|cap| cap.0), "question": self.question_text(), "recording": recording, "keys": keys, "page": pages()[self.index].id, "picked": self.picked, "pin": map.and_then(Map::pinned), "tutorial": self.tutorial.is_some(), "place": self.shown.place_id(), "dragging": self.drag.as_ref().is_some_and(|drag| drag.over.is_some()), "problem": self.shown.problem, "scroll": scroll, "places": places})
     }
 }
 
@@ -2680,6 +2713,7 @@ mod tests {
                 let own = r#"{"tiling":{"monitors":{"vertical":"off","2":"master"}}}"#;
                 let tiling = Settings::read(own).0.tiling;
                 let shown = Shown {
+                    explain: false,
                     lines: vec![(
                         "weather.place",
                         ("Portland, Maine, United States".into(), false),

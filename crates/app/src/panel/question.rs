@@ -79,7 +79,11 @@ impl Question {
 }
 
 /// Text in lines that fit.
-fn wrapped(text: &str, wide: impl Fn(&str) -> Result<f32>, room: f32) -> Result<Vec<String>> {
+pub(super) fn wrapped(
+    text: &str,
+    wide: impl Fn(&str) -> Result<f32>,
+    room: f32,
+) -> Result<Vec<String>> {
     let mut lines = vec![String::new()];
     for word in text.split(' ') {
         let line = lines.last_mut().expect("there's always one");
@@ -222,7 +226,7 @@ impl Panel {
                     return self.answer(button).map(Some);
                 }
             }
-            Input::Right(..) => {}
+            Input::Right(..) | Input::Middle(..) => {}
             Input::Lost => question.pressed = None,
             Input::Key(combo) => match VIRTUAL_KEY(combo.key) {
                 VK_ESCAPE => return self.answer(KEEP).map(Some),

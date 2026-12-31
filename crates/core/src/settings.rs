@@ -818,6 +818,26 @@ impl Settings {
             .then_some(item)
     }
 
+    /// Whether `item` is what stays in the center, or is joined with that.
+    pub fn is_pinned(&self, item: Item) -> bool {
+        let pinned = self.pinned();
+        let pair = self.joined().filter(|pair| pair.contains(&item));
+        pinned
+            .is_some_and(|pinned| pinned == item || pair.is_some_and(|pair| pair.contains(&pinned)))
+    }
+
+    /// What `bar.pinToCenter` becomes when this one is pinned or let go, unless it isn't in the center.
+    pub fn pin_switched(&self, item: Item) -> Option<serde_json::Value> {
+        if self.is_pinned(item) {
+            return Some(serde_json::Value::Null);
+        }
+        let center = self.arrangement.at(Side::Center);
+        self.arrangement.groups()[center]
+            .iter()
+            .any(|group| group.contains(&item))
+            .then(|| serde_json::json!(item))
+    }
+
     /// The theme of an island with something light or dark behind it, or nothing known yet.
     pub fn theme_over(&self, light: Option<bool>) -> Theme {
         let picked = self.theme.picked();
@@ -1041,6 +1061,29 @@ mod tests {
     use super::*;
     use crate::settings::test_items::cpu;
     use serde_json::json;
+
+    #[test]
+    fn a_pin_is_switched_on_what_is_in_the_center_and_what_is_joined_with_it() {
+        let text = |pinned: &str| {
+            format!(
+                r#"{{"bar":{{"pinToCenter":"{pinned}"}},"media":{{"joinClock":true}},"arrangement":{{"left":[["workspaces"]],"middle":[["clock","media"],["volume"]],"right":null}}}}"#
+            )
+        };
+        let item = |name| Item::named(name).unwrap();
+        for pinned in ["clock", "media"] {
+            let settings = Settings::read(&text(pinned)).0;
+            for either in ["clock", "media"] {
+                assert!(settings.is_pinned(item(either)));
+                assert_eq!(
+                    settings.pin_switched(item(either)),
+                    Some(serde_json::Value::Null)
+                );
+            }
+            assert!(!settings.is_pinned(item("volume")));
+            assert_eq!(settings.pin_switched(item("volume")), Some("volume".into()));
+            assert_eq!(settings.pin_switched(item("workspaces")), None);
+        }
+    }
 
     #[test]
     fn a_pinned_name_that_is_nowhere_is_said() {

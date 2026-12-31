@@ -52,7 +52,6 @@ pub enum Control {
     /// A switch for whether this is in the list.
     Among(Item),
     /// A switch for whether this is the one in the center.
-    Pin(Item),
     /// Values as they're in the file, and their names.
     Choice(&'static [(&'static str, &'static str)]),
     Number {
@@ -321,10 +320,7 @@ fn section_groups(item: Item, spec: &'static widget::Spec) -> Vec<Group> {
         rows: rows.leak(),
     };
     let first = shown().filter(|one| one.under.is_none()).map(own);
-    let mut all = vec![group(
-        spec.heading,
-        first.chain([pin(item)]).chain(main_only).collect(),
-    )];
+    let mut all = vec![group(spec.heading, first.chain(main_only).collect())];
     let more: Vec<_> = shown().filter(|one| one.under.is_some()).collect();
     if let Some(title) = more.first().and_then(|one| one.under) {
         all.push(group(title, more.into_iter().map(own).collect()));
@@ -370,45 +366,10 @@ const fn main_only(item: Item) -> Row {
     )
 }
 
-/// Whether a section stays in the exact center.
-const fn pin(item: Item) -> Row {
-    row(
-        "bar.pinToCenter",
-        "Keep it in the center",
-        "Of the screen, with the others around it",
-        Control::Pin(item),
-    )
-}
-
 impl Row {
-    /// Its value as its control shows it: what's joined is in the center as one, so the switch of either is that of both.
-    pub fn seen_as(&self, value: Value, settings: &Settings) -> Value {
-        let Control::Pin(item) = self.control else {
-            return value;
-        };
-        let pair = settings.joined().filter(|pair| pair.contains(&item));
-        match pair {
-            Some(pair) if pair.iter().any(|one| value == json!(one)) => json!(item),
-            _ => value,
-        }
-    }
-
     /// Whether it does anything with the other settings as they are.
     pub fn is_shown(&self, settings: &Settings) -> bool {
-        let there = match self.control {
-            Control::Pin(item) => {
-                let with = Settings {
-                    bar: crate::settings::Bar {
-                        pin_to_center: Some(item),
-                        ..settings.bar.clone()
-                    },
-                    ..settings.clone()
-                };
-                with.pinned().is_some()
-            }
-            _ => true,
-        };
-        there && (self.shown)(settings) && self.needs.is_none_or(|needs| needs.are_met(settings))
+        (self.shown)(settings) && self.needs.is_none_or(|needs| needs.are_met(settings))
     }
 }
 
@@ -650,11 +611,6 @@ const PAGES: &[Page] = &[
                 title: "Hidden",
                 item: None,
                 rows: &[row("hidden.sections", "Hidden", "", Control::Hidden)],
-            },
-            Group {
-                title: "Settings button",
-                item: Some(Item::Gear),
-                rows: &[pin(Item::Gear)],
             },
         ],
     },
@@ -1135,17 +1091,13 @@ impl Control {
     }
 
     pub fn is_switch(self) -> bool {
-        matches!(
-            self,
-            Toggle | Control::Among(_) | Control::Pin(_) | Control::Own
-        )
+        matches!(self, Toggle | Control::Among(_) | Control::Own)
     }
 
     /// Whether a switch is on with this value.
     pub fn is_on(self, value: &Value) -> bool {
         match (self, value) {
             (Control::Among(item), Value::Array(list)) => list.contains(&json!(item)),
-            (Control::Pin(item), value) => *value == json!(item),
             _ => *value == json!(true),
         }
     }
@@ -1159,7 +1111,6 @@ impl Control {
                 list.extend(on.then(|| json!(item)));
                 list.into()
             }
-            (Control::Pin(item), _) => json!(on.then_some(item)),
             _ => on.into(),
         }
     }
@@ -1266,13 +1217,9 @@ pub fn virtually(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    fn volume() -> crate::settings::Item {
-        crate::settings::Item::named("volume").expect("it's built in")
-    }
-
     use super::*;
     use crate::presets::PRESETS;
-    use crate::settings::test_items::{clock, cpu, media};
+    use crate::settings::test_items::{cpu, media};
     use crate::tiling::{MasterSide, NewWindows};
 
     fn rows() -> impl Iterator<Item = &'static Row> {
@@ -1323,10 +1270,10 @@ mod tests {
         settings.push("theme.colors".into());
         // The palette and its sides are picked in place of these.
         settings.retain(|path| !path.ends_with("reset") && !path.ends_with("Preset"));
-        // Icons are pinned and ordered by dragging them, and so are the sections, also off the bar and back on.
+        // What stays in the center is picked on the map. Icons are pinned and ordered by dragging them, and so are the sections, also off the bar and back on.
         settings.retain(|path| !path.starts_with("sections."));
         settings.retain(|path| {
-            !["tray.pinned", "tray.order"].contains(&path.as_str())
+            !["tray.pinned", "tray.order", "bar.pinToCenter"].contains(&path.as_str())
                 && !path.starts_with("arrangement.")
         });
         settings.sort();
@@ -1339,7 +1286,7 @@ mod tests {
         for row in rows().filter(|row| !virtually(row.path)) {
             let values: Vec<Value> = match row.control {
                 Toggle => vec![json!(true), json!(false)],
-                Control::Among(_) | Control::Pin(_) => {
+                Control::Among(_) => {
                     let now = value(&Settings::default(), row.path);
                     [true, false]
                         .map(|on| row.control.switched(&now, on))
@@ -1402,51 +1349,6 @@ mod tests {
         assert!(cpu.is_on(&with) && cpu.switched(&with, true) == with);
         assert_eq!(cpu.switched(&with, false), list);
         assert_eq!(Toggle.switched(&json!(true), false), json!(false));
-    }
-
-    #[test]
-    fn only_what_can_be_in_the_center_can_be_pinned() {
-        let clock = Control::Pin(clock());
-        assert_eq!(clock.switched(&json!(null), true), json!("clock"));
-        assert!(clock.is_on(&json!("clock")) && !clock.is_on(&json!("media")));
-        assert_eq!(clock.switched(&json!("clock"), false), json!(null));
-        let offered = |text: &str| -> Vec<_> {
-            let settings = Settings::read(text).0;
-            let shown = rows().filter(|row| row.is_shown(&settings));
-            shown
-                .filter_map(|row| match row.control {
-                    Control::Pin(item) => Some(item),
-                    _ => None,
-                })
-                .collect()
-        };
-        let all = Item::all().iter();
-        assert_eq!(offered("{}").len(), all.count());
-        let some = r#"{"arrangement":{"left":[["workspaces","clock"]],"middle":[["media"],["volume"]],"right":[["network"]]}}"#;
-        assert_eq!(offered(some), [media(), volume()]);
-        assert_eq!(
-            offered(r#"{"arrangement":{"left":[["cpu"]],"middle":null}}"#),
-            []
-        );
-    }
-
-    #[test]
-    fn what_is_joined_is_pinned_by_either_switch() {
-        let on = |joined: bool, pinned: &str| {
-            let text = format!(
-                r#"{{"bar":{{"pinToCenter":"{pinned}"}},"media":{{"joinClock":{joined}}},"arrangement":{{"left":null,"middle":[["clock","media"],["volume"]],"right":null}}}}"#
-            );
-            let settings = Settings::read(&text).0;
-            [clock(), media(), volume()].map(|item| {
-                let row = pin(item);
-                let value = row.seen_as(value(&settings, row.path), &settings);
-                row.control.is_on(&value)
-            })
-        };
-        assert_eq!(on(true, "clock"), [true, true, false]);
-        assert_eq!(on(true, "media"), [true, true, false]);
-        assert_eq!(on(true, "volume"), [false, false, true]);
-        assert_eq!(on(false, "media"), [false, true, false]);
     }
 
     #[test]

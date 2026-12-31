@@ -266,6 +266,7 @@ impl Panel {
             idle: &idle,
             picked: self.picked,
             joined: settings.joined(),
+            pinned: settings.pinned(),
             held: held.zip(self.held_at()),
         };
         let mut result = map.show(&build, &look);
@@ -331,6 +332,10 @@ impl Panel {
                 let item = *items.get(next)?;
                 Some(self.pick(item).map(|()| None))
             }
+            VK_P if !combo.ctrl => {
+                now?;
+                Some(Ok(self.pin_asked(self.picked)))
+            }
             VK_DELETE | VK_BACK => {
                 now?;
                 let (path, _) = settings.show_of(self.picked)?;
@@ -367,6 +372,18 @@ impl Panel {
             }
             Ok(None)
         }))
+    }
+
+    /// Pins one to the center or lets it go, and says why if it can't be.
+    pub(super) fn pin_asked(&mut self, item: Item) -> Option<Ask> {
+        let settings = &self.shown.settings;
+        if settings.is_hidden(item) {
+            return None;
+        }
+        let to = settings.pin_switched(item);
+        self.unpinnable = to.is_none().then_some(item);
+        self.hint();
+        to.map(|to| Ask::Set("bar.pinToCenter", to))
     }
 
     /// Puts a hidden part back on the bar, where it was.

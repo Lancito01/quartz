@@ -45,7 +45,7 @@ impl Shown {
             Control::Places => json!(self.place_id()),
             _ if row.path == form::STARTUP => json!(self.startup),
             Control::Own => json!(self.tiling.is_own(self.picked())),
-            _ => row.seen_as(self.read(row.path), &self.settings),
+            _ => self.read(row.path),
         }
     }
 

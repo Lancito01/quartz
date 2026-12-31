@@ -117,6 +117,8 @@ impl Running {
     pub fn start(port: u16, more: &[(&str, &str)]) -> Self {
         let home = std::env::temp_dir().join(format!("quartz-test-{port}-{}", std::process::id()));
         fs::create_dir_all(&home).unwrap();
+        // Or the settings window would start by explaining pinning, over everything.
+        fs::write(home.join("pins-explained"), "").unwrap();
         no_game();
         let process = Command::new(env!("CARGO_BIN_EXE_quartz"))
             .env("QUARTZ_HOME", &home)

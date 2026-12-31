@@ -1000,7 +1000,6 @@ mod tests {
                 "clock.firstDay",
                 "clock.weekNumbers",
                 "clock.calendars",
-                "bar.pinToCenter",
                 "bar.primaryMonitorOnly",
                 "home.player",
                 "home.events",
@@ -1020,7 +1019,8 @@ mod tests {
             ]
         );
         for item in Item::all().iter().copied() {
-            assert!(paths(item).len() > 2, "{item:?}");
+            // The settings button has none of its own.
+            assert!(item == Item::Gear || paths(item).len() > 2, "{item:?}");
         }
     }
 
